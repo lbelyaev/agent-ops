@@ -37,12 +37,14 @@ agents use GitHub. Developed for macOS and Linux.
 
     agent-ops login                       # once per workspace, GitHub App device flow
     agent-ops link                        # skills and the guard hook into the workspace's harnesses
-    agent-ops spawn coordinator claude    # starts in tmux, prints the agent id
+    agent-ops spawn advisor claude --parent owner   # your conversation partner
     agent-ops status
-    tmux -L ao-acme attach -t coordinator-claude-1
+    tmux -L ao-acme attach -t advisor-claude-1      # or in your own terminal: agent-ops run advisor-claude-1
 
-The coordinator then starts its own agents with `agent-ops spawn dev codex` and
-`agent-ops spawn reviewer claude`.
+You talk only to the advisor. It starts the coordinator
+(`agent-ops spawn coordinator claude`), and the coordinator starts the lanes
+(`agent-ops spawn dev codex`, `agent-ops spawn reviewer claude`). Questions travel
+up through each agent's parent, so everything that needs you reaches the advisor.
 
 ## Commands
 

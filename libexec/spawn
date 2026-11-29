@@ -57,6 +57,15 @@ case "$role" in
     fi ;;
 esac
 
+# With folder trust on, check the Claude config before anything is created, so
+# a broken file never leaves a half-made agent behind.
+if [ "$(ao_conf trust_agent_folders false)" = "true" ]; then
+  cj="$ws/harness/claude/.claude.json"
+  if [ -s "$cj" ] && ! jq -e 'type == "object"' "$cj" >/dev/null 2>&1; then
+    ao_die "cannot read $cj as a JSON object; fix it before spawning (trust_agent_folders is on)"
+  fi
+fi
+
 # Mint an id that has never been used, including by retired agents.
 n=1
 while :; do
@@ -124,6 +133,10 @@ git config -f "$gc" --add "url.https://github.com/.insteadOf" "ssh://git@github.
   if [ "$role" = "advisor" ]; then
     printf 'You are the only agent that talks to the owner. Bring them what your children send up\n'
     printf '(`question`, `blocked`, `on-you`), and pass their answers down in their own words.\n'
+  elif [ "$parent" = "owner" ]; then
+    printf 'You never wait for someone to type in your terminal: nobody watches it. Questions, blockers\n'
+    printf 'and anything that needs the owner go to the owner with `lane-send owner` (`question`, `blocked`\n'
+    printf 'or `on-you`), and their answers arrive as messages.\n'
   else
     printf 'You never ask the owner directly, and you never wait for someone to type in your terminal:\n'
     printf 'nobody watches it. Questions, blockers and anything that needs the owner go to your parent `%s`\n' "$parent"
@@ -147,8 +160,20 @@ if [ "$(ao_conf trust_agent_folders false)" = "true" ]; then
   mv "$cj.tmp" "$cj"
   ct="$ws/harness/codex/config.toml"
   key="$(printf '%s' "$folder" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  if ! grep -qxF "[projects.\"$key\"]" "$ct" 2>/dev/null; then
-    (umask 077; printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$key" >> "$ct")
+  header="[projects.\"$key\"]"
+  if grep -qxF "$header" "$ct" 2>/dev/null; then
+    # The folder's table exists: set trust_level inside it, keep its other keys.
+    cp -p "$ct" "$ct.tmp"
+    awk -v h="$header" '
+      $0 == h { print; on = 1; done = 0; next }
+      on && /^[[:space:]]*\[/ { if (!done) print "trust_level = \"trusted\""; on = 0; done = 1 }
+      on && /^[[:space:]]*trust_level[[:space:]]*=/ { if (!done) print "trust_level = \"trusted\""; done = 1; next }
+      { print }
+      END { if (on && !done) print "trust_level = \"trusted\"" }
+    ' "$ct" > "$ct.tmp" || { rm -f "$ct.tmp"; ao_die "could not update $ct"; }
+    mv "$ct.tmp" "$ct"
+  else
+    (umask 077; printf '\n%s\ntrust_level = "trusted"\n' "$header" >> "$ct")
   fi
 fi
 
