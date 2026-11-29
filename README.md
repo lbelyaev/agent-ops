@@ -162,8 +162,21 @@ limits are the app's permissions and your repository ruleset.
   For that, run each workspace as a separate OS user or in a container.
 - `lane-wait` polls every two seconds. That is deliberate: a lost wake-up costs
   seconds and never a message.
-- An idle interactive harness does not notice new mail. Use `lane-send --nudge`
-  to type a content-free reminder into its tmux pane.
+- An idle interactive harness does not notice new mail, so `lane-send` types one
+  content-free line into the recipient's tmux pane telling it to run
+  `lane-wait --once`. `--no-nudge` skips it. Messages to the owner never nudge.
+- Agents never ask the owner directly. Questions, blockers and `on-you` items go
+  to the agent's parent; only the advisor talks to the owner.
+
+## Folder trust
+
+Claude Code and Codex ask once per folder whether to trust it, and that prompt
+appears in an agent's terminal, which nobody watches. Set
+`trust_agent_folders = true` in `workspace.toml` to grant it up front: `spawn`
+then records trust for each new agent's own folder (`agents/<id>/ws`) in the
+workspace's Claude (`.claude.json`) and Codex (`config.toml`) config, keeping
+everything else in those files. It is off by default; turning it on is the
+owner's decision.
 
 ## Not included yet
 

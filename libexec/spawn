@@ -119,8 +119,38 @@ git config -f "$gc" --add "url.https://github.com/.insteadOf" "ssh://git@github.
   printf -- '- `lane-ack <msg-id>` marks a message handled.\n'
   printf -- '- `lane-send <to> <type> --body "<text>"` sends a message (or give a file, or `-` to read stdin). You can only message your parent and your children.\n'
   printf -- '- Message types: %s\n' "$AO_MSG_TYPES"
+  printf -- '- When a line in your terminal says you have a new message, run `lane-wait --once`.\n'
+  printf '\n# Talking to the owner\n\n'
+  if [ "$role" = "advisor" ]; then
+    printf 'You are the only agent that talks to the owner. Bring them what your children send up\n'
+    printf '(`question`, `blocked`, `on-you`), and pass their answers down in their own words.\n'
+  else
+    printf 'You never ask the owner directly, and you never wait for someone to type in your terminal:\n'
+    printf 'nobody watches it. Questions, blockers and anything that needs the owner go to your parent `%s`\n' "$parent"
+    printf 'with lane-send (`question`, `blocked` or `on-you`). Only the advisor talks to the owner.\n'
+  fi
 } > "$dir/ws/AGENTS.md"
 cp "$dir/ws/AGENTS.md" "$dir/ws/CLAUDE.md"
+
+# Folder trust: Claude and Codex ask once per folder whether to trust it, in a
+# terminal nobody watches. The owner can grant it for agents' own folders with
+# trust_agent_folders = true; then only this agent's folder is recorded.
+if [ "$(ao_conf trust_agent_folders false)" = "true" ]; then
+  folder="$dir/ws"
+  cj="$ws/harness/claude/.claude.json"
+  mkdir -p "$ws/harness/claude" "$ws/harness/codex"
+  if [ ! -s "$cj" ]; then (umask 077; printf '{}\n' > "$cj"); fi
+  cp -p "$cj" "$cj.tmp"
+  jq --arg d "$folder" \
+    '.projects = (.projects // {}) | .projects[$d] = ((.projects[$d] // {}) + {hasTrustDialogAccepted: true})' \
+    "$cj" > "$cj.tmp" || { rm -f "$cj.tmp"; ao_die "could not update $cj (is it valid JSON?)"; }
+  mv "$cj.tmp" "$cj"
+  ct="$ws/harness/codex/config.toml"
+  key="$(printf '%s' "$folder" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  if ! grep -qxF "[projects.\"$key\"]" "$ct" 2>/dev/null; then
+    (umask 077; printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$key" >> "$ct")
+  fi
+fi
 
 if [ "$start" -eq 1 ]; then
   ao_need tmux

@@ -12,6 +12,11 @@ git_email = ""
 # Maximum number of dev + reviewer agents alive at once.
 lane_cap = 3
 
+# Claude and Codex ask once per folder whether to trust it, in a terminal
+# nobody watches. true: spawn records trust for each new agent's own folder
+# (and nothing else) in this workspace's Claude and Codex config.
+trust_agent_folders = false
+
 # warn: log what would be blocked. enforce: block it. Start with warn.
 guard_mode = "warn"
 
