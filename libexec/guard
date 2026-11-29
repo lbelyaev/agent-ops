@@ -184,8 +184,9 @@ restore() { local x="${1//$US/ }"; printf '%s' "${x//$NL/$'\n'}"; }
 #   wrapper and platform. So each word that is not an option is tried as the
 #   start of the command. This errs towards blocking: "xargs echo git push -f"
 #   is refused.
-# - env -S splits its string like a shell: it is printed as a script to read
-#   (a line starting with \035).
+# - env -S splits its string like a shell, and flock -c / --command runs its
+#   string with a shell: either is printed as a script to read (a line starting
+#   with \035).
 # - command -v / -V only looks names up, so it runs nothing.
 # - git and gh options before the subcommand are dropped: "git -C . push" reads
 #   as "git push".
@@ -214,6 +215,10 @@ effective() {
           env:-S|env:--split-string) v="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
           env:-S*) v="${1#-S}"; shift ;;
           env:--split-string=*) v="${1#*=}"; shift ;;
+          flock:--command) v="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
+          flock:--command=*) v="${1#*=}"; shift ;;
+          flock:--*) shift; continue ;;
+          flock:-*c) v="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
           *:-*) shift; continue ;;
           *) effective "$@"; shift; continue ;;
         esac
