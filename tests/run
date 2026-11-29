@@ -434,11 +434,11 @@ if command -v tmux >/dev/null 2>&1; then
   w1="$(AGENT_ID="$coord" lane-send "$live" note --body "first" 2>/dev/null)"
   sleep 1
   eq "a message wakes the agent by default" "1" \
-    "$(tmux -L ao-demo capture-pane -p -t "=$live" | grep -c 'Run: lane-wait')"
+    "$(tmux -L ao-demo capture-pane -p -t "=$live:" | grep -c 'Run: lane-wait')"
   w2="$(AGENT_ID="$coord" lane-send "$live" note --no-nudge --body "second" 2>/dev/null)"
   sleep 1
   eq "--no-nudge sends without waking it" "1" \
-    "$(tmux -L ao-demo capture-pane -p -t "=$live" | grep -c 'Run: lane-wait')"
+    "$(tmux -L ao-demo capture-pane -p -t "=$live:" | grep -c 'Run: lane-wait')"
   for w in "$w1" "$w2"; do AGENT_ID="$live" lane-wait --once >/dev/null 2>&1; AGENT_ID="$live" lane-ack "$w" >/dev/null 2>&1; done
   t  "doctor passes" agent-ops doctor
   t  "retire stops the session" agent-ops retire "$live"
