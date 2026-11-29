@@ -23,4 +23,5 @@ credential-osxkeychain|^git[[:space:]]+credential[[:space:]]+(fill|approve|rejec
 ^gh[[:space:]]+(pr|issue)[[:space:]]+comment.*[[:space:]]--(edit-last|delete-last)([[:space:]=]|$) ## comments are never edited or deleted
 ^gh[[:space:]]+api.*[[:space:]](-[[:alnum:]]*X|--method)[[:space:]=]*(PATCH|DELETE)([[:space:]].*)?[[:space:]]/?repos/[^[:space:]]+/comments/[0-9]+([^0-9]|$) ## comments are never edited or deleted
 ^gh[[:space:]]+api.*[[:space:]]/?repos/[^[:space:]]+/comments/[0-9]+([^0-9].*)?[[:space:]](-[[:alnum:]]*X|--method)[[:space:]=]*(PATCH|DELETE) ## comments are never edited or deleted
-^gh[[:space:]]+api[[:space:]]+graphql.*(update|delete)[A-Za-z]*Comment ## comments are never edited or deleted
+^gh[[:space:]]+api[[:space:]]+graphql.*(update|delete)[A-Za-z]*Comment[^[:alnum:]_"(]*\( ## comments are never edited or deleted
+^gh[[:space:]]+api[[:space:]]+graphql.*(mergePullRequest|enablePullRequestAutoMerge)[^[:alnum:]_"(]*\( ## merges go through gh pr merge --match-head-commit or the REST merge call with sha, not GraphQL

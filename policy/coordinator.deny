@@ -5,4 +5,3 @@
 ^gh[[:space:]]+pr[[:space:]]+merge !! (^|[[:space:]])--match-head-commit(=|[[:space:]]+)[0-9a-f]{7,40}([[:space:]]|$) ## a merge must pin the reviewed head with --match-head-commit <sha>
 ^gh[[:space:]]+pr[[:space:]]+merge.*[[:space:]](-b|--body|-F|--body-file|-t|--subject|-A|--author-email)[[:space:]=]+--match-head-commit ## the pin must be the --match-head-commit option, not text in the merge message
 ^gh[[:space:]]+api.*[[:space:]]/?repos/[^[:space:]]*/pulls/[0-9]+/merge([^[:alnum:]]|$) !! [[:space:]](-f|-F|--field|--raw-field)([[:space:]]+|=)?sha=[0-9a-f]{7,40}([[:space:]]|$) ## an API merge must pin the reviewed head with -f sha=<sha>
-^gh[[:space:]]+api[[:space:]]+graphql.*(mergePullRequest|enablePullRequestAutoMerge) !! expectedHeadOid:[^0-9a-fA-F]*[0-9a-f]{7,40} ## a GraphQL merge must pin the reviewed head with expectedHeadOid

@@ -135,7 +135,8 @@ with `^`.
 
 The second form expresses "only with": for example, the coordinator may merge
 only when the command pins the reviewed head with `--match-head-commit <sha>`
-(or `sha` / `expectedHeadOid` when merging through the REST or GraphQL API).
+(or `-f sha=<sha>` on the REST merge call). GraphQL merge mutations are refused
+for every role, since a pin in GraphQL text cannot be told apart from a comment.
 Nobody edits or deletes comments, and nobody force pushes (`--force`, `-f`, or a
 `+` refspec); use `--force-with-lease` on your own branch.
 
