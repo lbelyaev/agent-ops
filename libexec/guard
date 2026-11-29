@@ -75,42 +75,78 @@ esac
 # - One command per line: lines break at unquoted | ; & and newlines (not at
 #   >& or &>); quoted ones stay inside their argument.
 # - Words are separated by one space. Whitespace inside an argument becomes
-#   \037, so [[:space:]] never matches inside an argument: text in a message or
-#   body cannot look like an option or a command.
-# - A script run with sh -c, bash -lc (any shell, any -...c flag) or eval is
-#   read as commands of its own, as is the inside of $( ) and backticks.
-US=$'\037'
+#   \037 (\036 for a newline), so [[:space:]] never matches inside an argument:
+#   text in a message or body cannot look like an option or a command.
+# - A heredoc body is one argument at the end of its command, so it is data,
+#   unless the command is a shell, which runs it.
+# - A script run with sh -c, bash -lc (any shell, any -...c flag), eval, a
+#   heredoc fed to a shell, $( ) or backticks is read as commands of its own.
+US=$'\037'; NL=$'\036'
 tokenize() {
-  printf '%s' "$1" | awk 'BEGIN { RS = "\001"; US = "\037" }
+  printf '%s' "$1" | awk 'BEGIN { RS = "\001"; US = "\037"; NL = "\036" }
+function ws(c) { return c == "\n" ? NL : (c ~ /[ \t]/ ? US : c) }
+function flush() {
+  if (tok == "") return
+  if (want) { if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*$/) delim = tok; want = 0 }
+  out = out (mid ? " " : "") tok; tok = ""; mid = 1
+}
 {
-  s = $0; n = length(s); out = ""; tok = ""; q = ""; mid = 0
+  s = $0; n = length(s); out = ""; tok = ""; q = ""; mid = 0; want = 0; delim = ""; strip = 0
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1)
-    if (q == "\047") { if (c == "\047") q = ""; else tok = tok (c ~ /[ \t\n]/ ? US : c); continue }
+    if (q == "\047") { if (c == "\047") q = ""; else tok = tok ws(c); continue }
     if (q == "\"") {
       if (c == "\"") { q = ""; continue }
       if (c == "\\" && i < n) { i++; c = substr(s, i, 1) }
-      tok = tok (c ~ /[ \t\n]/ ? US : c); continue
+      tok = tok ws(c); continue
     }
-    if (c == "\\" && i < n) { i++; c = substr(s, i, 1); if (c != "\n") tok = tok (c ~ /[ \t]/ ? US : c); continue }
+    if (c == "\\" && i < n) { i++; c = substr(s, i, 1); if (c != "\n") tok = tok ws(c); continue }
     if (c == "\047" || c == "\"") { q = c; continue }
+    if (c == "<" && substr(s, i + 1, 1) == "<" && substr(s, i + 2, 1) != "<") {
+      flush(); op = "<<"; i++
+      if (substr(s, i + 1, 1) == "-") { op = "<<-"; i++ }
+      out = out (mid ? " " : "") op; mid = 1; want = 1; strip = (op == "<<-"); continue
+    }
     if (c == "&" && (substr(s, i - 1, 1) == ">" || substr(s, i + 1, 1) == ">")) { tok = tok c; continue }
     if (c ~ /[ \t\n|;&]/) {
-      if (tok != "") { out = out (mid ? " " : "") tok; tok = ""; mid = 1 }
+      flush(); want = 0
+      if (c == "\n" && delim != "") {
+        # Heredoc: the lines up to the delimiter become one argument. Without a
+        # closing delimiter it is not treated as a heredoc, so nothing is hidden.
+        start = i; body = ""; found = 0; i++
+        while (i <= n) {
+          j = index(substr(s, i), "\n")
+          line = j ? substr(s, i, j - 1) : substr(s, i)
+          i = j ? i + j : n + 1
+          chk = line; if (strip) sub(/^\t+/, "", chk)
+          if (chk == delim) { found = 1; break }
+          body = body (body == "" ? "" : NL) line
+        }
+        delim = ""
+        if (found) {
+          gsub(/[ \t]/, US, body)
+          out = out (mid ? " " : "") (body == "" ? NL : body) "\n"; mid = 0
+          i--; continue
+        }
+        i = start
+      }
       if (c !~ /[ \t]/) { out = out "\n"; mid = 0 }
       continue
     }
     tok = tok c
   }
-  if (tok != "") out = out (mid ? " " : "") tok
+  flush()
   printf "%s", out
 }'
 }
 
+# restore <word>: the argument as the program receives it.
+restore() { local x="${1//$US/ }"; printf '%s' "${x//$NL/$'\n'}"; }
+
 # expand <script> <depth>: the script's commands, one per line, followed by the
 # commands of any script they run.
 expand() {
-  local line w shell next rest inner d="$2"
+  local line w shell next rest heredoc inner d="$2"
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     printf '%s\n' "$line"
@@ -118,25 +154,28 @@ expand() {
     # $( ) and backticks: check what is inside as a script of its own.
     case "$line" in
       *'$('*|*'`'*)
-        inner="${line//$US/ }"
+        inner="$(restore "$line")"
         inner="${inner//\$(/ ; }"; inner="${inner//)/ ; }"; inner="${inner//\`/ ; }"
         expand "$inner" $((d + 1)) ;;
     esac
-    shell=0; next=0; rest=""
+    shell=0; next=0; rest=""; heredoc=0
     set -f
     # shellcheck disable=SC2086 # split the line into its words on purpose
     set -- $line
     set +f
     for w in "$@"; do
-      if [ -n "$rest" ]; then rest="$rest ${w//$US/ }"; continue; fi
-      if [ "$next" -eq 1 ]; then expand "${w//$US/ }" $((d + 1)); next=0; shell=0; continue; fi
+      if [ -n "$rest" ]; then rest="$rest $(restore "$w")"; continue; fi
+      if [ "$next" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); next=0; shell=0; continue; fi
       case "$w" in
         sh|*/sh|bash|*/bash|zsh|*/zsh|dash|*/dash|ksh|*/ksh) shell=1 ;;
         --*) ;;
         -*c) if [ "$shell" -eq 1 ]; then next=1; fi ;;
+        '<<'|'<<-') heredoc=1 ;;
         eval) rest=" " ;;
       esac
     done
+    # A heredoc fed to a shell: its body (the last word) is a script.
+    if [ "$shell" -eq 1 ] && [ "$heredoc" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); fi
     if [ -n "${rest// /}" ]; then expand "$rest" $((d + 1)); fi
   done <<EOF
 $(tokenize "$1")
