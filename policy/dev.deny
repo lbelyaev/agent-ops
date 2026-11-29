@@ -1,11 +1,9 @@
-# Dev agents. Also applied to reviewer agents.
+# Dev agents. Also applied to reviewer agents. Comment and force-push rules are in all.deny.
 gh[[:space:]]+pr[[:space:]]+merge ## dev and reviewer agents never merge
 gh[[:space:]]+pr[[:space:]]+review[^|;&]*--approve ## dev and reviewer agents never approve
 gh[[:space:]]+workflow[[:space:]]+run ## dev and reviewer agents never dispatch workflows
 gh[[:space:]]+release([[:space:]]|$) ## dev and reviewer agents never release
-gh[[:space:]]+(pr|issue)[[:space:]]+comment[^|;&]*--(edit-last|delete-last) ## comments are never edited or deleted
 gh[[:space:]]+api[^|;&]*/(merge|dispatches)([^[:alnum:]]|$) ## no merging or dispatching through the API
-gh[[:space:]]+api[^|;&]*comments/[0-9]+[^|;&]*(PATCH|DELETE) ## comments are never edited or deleted
 git[[:space:]]+push[^|;&]*[[:space:]:](main|master)([[:space:]]|$) ## never push to the default branch
 git[[:space:]]+tag([[:space:]]|$) ## dev and reviewer agents never tag
 git[[:space:]]+push[^|;&]*--tags ## dev and reviewer agents never tag

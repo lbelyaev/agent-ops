@@ -70,16 +70,24 @@ case "$role" in
   *) record "blocked" "no role"; echo "agent-ops guard: blocked: AGENT_ROLE is not set" >&2; exit 2 ;;
 esac
 
-# Policy lines:  <extended regex> ## <reason>
+# Policy lines, one rule each:
+#   <extended regex> ## <reason>                     block when the command matches
+#   <extended regex> !! <extended regex> ## <reason>  block when the first matches and the second does not
 check_file() {
-  local f="$1" line re reason
+  local f="$1" line rule re need reason
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
-    re="${line%% ## *}"
+    rule="${line%% ## *}"
     reason="${line#* ## }"
+    re="$rule"; need=""
+    case "$rule" in
+      *' !! '*) re="${rule%% !! *}"; need="${rule#* !! }" ;;
+    esac
     if printf '%s' "$cmd" | grep -Eq -- "$re"; then
-      block "$reason"
+      if [ -z "$need" ] || ! printf '%s' "$cmd" | grep -Eq -- "$need"; then
+        block "$reason"
+      fi
     fi
   done < "$f"
 }

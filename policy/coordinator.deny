@@ -2,3 +2,4 @@
 # The rules in all.deny already apply. Add workspace-specific rules in
 # <workspace>/policy/coordinator.deny.
 git[[:space:]]+push[^|;&]*[[:space:]:](main|master)([[:space:]]|$) ## nothing is pushed straight to the default branch
+gh[[:space:]]+pr[[:space:]]+merge !! --match-head-commit[[:space:]=]+[0-9a-f]{7,40} ## a merge must pin the reviewed head with --match-head-commit <sha>

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Install this repository's skills and the guard hook into the workspace's
+# harness folders (the ones agents use through CLAUDE_CONFIG_DIR and CODEX_HOME).
+# Safe to run again: existing settings and hooks are kept, nothing is added twice.
+. "$AO_HOME/lib/common.sh"
+ao_need jq
+
+if [ -n "${AGENT_ID:-}" ]; then ao_die "link is run by the owner, not by an agent"; fi
+ws="$(ao_ws)"
+guard="$(printf '%q' "$AO_HOME/bin/agent-ops") guard"
+
+# add_hook <file> <entry json>: append the entry unless a hook already runs the guard.
+add_hook() {
+  local f="$1" entry="$2"
+  mkdir -p "$(dirname "$f")"
+  if [ ! -s "$f" ]; then printf '{}\n' > "$f"; fi
+  jq --arg g "$guard" --argjson entry "$entry" '
+    .hooks = (.hooks // {}) |
+    .hooks.PreToolUse = (.hooks.PreToolUse // []) |
+    if ([.hooks.PreToolUse[].hooks[]? | select(.command == $g)] | length) > 0 then .
+    else .hooks.PreToolUse += [$entry] end' "$f" > "$f.tmp" \
+    || { rm -f "$f.tmp"; ao_die "could not update $f (is it valid JSON?)"; }
+  mv "$f.tmp" "$f"
+}
+
+# Claude Code: settings.json, guard on shell commands only.
+add_hook "$ws/harness/claude/settings.json" \
+  "$(jq -nc --arg g "$guard" '{matcher: "Bash", hooks: [{type: "command", command: $g}]}')"
+
+# Codex: hooks.json. Codex passes every tool call; the guard ignores non-shell ones.
+add_hook "$ws/harness/codex/hooks.json" \
+  "$(jq -nc --arg g "$guard" '{hooks: [{type: "command", command: $g, timeout: 20}]}')"
+
+# Skills: one symlink per skill folder, so `git pull` here updates every workspace.
+for h in claude codex; do
+  dest="$ws/harness/$h/skills"
+  mkdir -p "$dest"
+  for s in "$AO_HOME"/skills/*/; do
+    [ -f "$s/SKILL.md" ] || continue
+    name="$(basename "$s")"
+    if [ -e "$dest/$name" ] && [ ! -L "$dest/$name" ]; then
+      ao_warn "kept $dest/$name: it is not a link made by agent-ops"
+      continue
+    fi
+    ln -sfn "${s%/}" "$dest/$name"
+  done
+done
+
+printf 'linked skills and the guard into %s/harness/{claude,codex}\n' "$ws"
+printf 'Codex runs a new or changed hook only after you approve it once: start codex with\n'
+printf 'CODEX_HOME=%s/harness/codex and accept the hook before spawning Codex agents.\n' "$ws"
