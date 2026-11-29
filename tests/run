@@ -200,6 +200,7 @@ tn "variable prefixes do not hide the command" g dev "FOO=1 git push -f origin a
 tn "command and env prefixes do not either" g dev "command env -i git push -f origin agent/me/dev-sh-1/T-1"
 tn "xargs runs its command" g dev "echo x | xargs -n 1 git push -f origin"
 tn "a subshell does not hide the command" g dev "(cd x && git push -f origin agent/me/dev-sh-1/T-1)"
+tn "nor does one without spaces" g dev "(git push origin agent/me/dev-sh-1/T-1 -f)"
 tn "a loop body is checked" g dev "for b in a; do git push -f origin \$b; done"
 tn "env before a shell still runs the script" g dev "env FOO=1 bash -c 'git push origin +agent/me/dev-sh-1/T-1'"
 t  "printing a shell command is fine" g dev "printf '%s\n' bash -c 'git push --force origin topic'"
