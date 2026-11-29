@@ -146,6 +146,15 @@ t  "an issue update whose body mentions comments/123 is fine" g dev "gh api -X P
 tn "a quoted | in a jq filter does not hide a later method" g dev "gh api repos/o/r/issues/comments/123 --jq '.body | length' -X PATCH -f body=x"
 t  "reading a comment with a jq filter is fine" g dev "gh api repos/o/r/issues/comments/123 --jq '.body | length'"
 t  "a rule does not reach into the next command" g dev "git push origin agent/me/dev-sh-1/T-1 && echo --force"
+t  "a new comment that discusses --edit-last is fine" g dev "gh pr comment 3 --body 'Please do not use --edit-last'"
+t  "a PR body that mentions a force push is fine" g dev "gh pr create --title x --body 'never git push --force here'"
+t  "a comment that names a token variable is fine" g dev "gh pr comment 3 -b 'set GH_TOKEN= in your shell'"
+t  "a comment that names API endpoints is fine" g dev "gh pr comment 3 -b 'the api has /merge and /dispatches endpoints'"
+tn "the short approve flag is blocked" g dev "gh pr review 3 -a"
+tn "a comment edit inside bash -c is seen" g dev "bash -c \"gh pr comment 3 --edit-last -b x\""
+tn "a force push inside bash -lc is seen" g dev "bash -lc 'git push origin +agent/me/dev-sh-1/T-1'"
+tn "a force push inside eval is seen" g dev "eval 'git push origin +agent/me/dev-sh-1/T-1'"
+tn "overriding a token inside \$( ) is seen" g dev "echo \$(GH_TOKEN=x gh api user)"
 tn "a merge wrapped in sh -c is still seen" g dev "sh -c 'gh pr merge 3 --squash'"
 tn "nobody may read SSH keys" g dev "cat ~/.ssh/id_ed25519"
 tn "nobody may override the token" g coordinator "GH_TOKEN=abc gh pr list"
@@ -165,6 +174,8 @@ tn "a pin in a later && command does not count" g coordinator "gh pr merge 3 --s
 tn "nor one in a command the merge pipes into" g coordinator "gh pr merge 3 --squash | echo --match-head-commit 0123abc"
 tn "nor one in an earlier command" g coordinator "echo --match-head-commit 0123abc; gh pr merge 3 --squash"
 t  "a pinned merge with redirects and a pipe is fine" g coordinator "gh pr merge 3 --squash --match-head-commit 0123abc 2>&1 | tail -1"
+t  "a pinned merge inside sh -c is fine" g coordinator "sh -c 'gh pr merge 3 --squash --match-head-commit 0123abc'"
+tn "an unpinned merge inside sh -c is not" g coordinator "sh -c 'gh pr merge 3 --squash'"
 printf '%s\n' 'git[[:space:]]+commit !! --signoff ## workspace rule: commits are signed off' > "$ws/policy/all.deny"
 tn "a workspace require rule blocks when the requirement is missing" g dev "git commit -m x"
 t  "and allows it when present" g dev "git commit --signoff -m x"
@@ -261,6 +272,16 @@ eq "does not add the Claude hook twice" "1" \
 eq "does not add the Codex hook twice" "1" \
   "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/codex/hooks.json" 2>/dev/null)"
 tn "link refuses to run as an agent" env AGENT_ID="$dev1" agent-ops link
+printf '{"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"%s"}]}]}}\n' "$guardcmd" > "$ws/harness/claude/settings.json"
+t  "link runs with the guard already on another tool" agent-ops link
+eq "still installs the guard on shell commands" "1" \
+  "$(jq '[.hooks.PreToolUse[] | select(.matcher=="Bash") | .hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "and keeps the guard on the other tool" "1" \
+  "$(jq '[.hooks.PreToolUse[] | select(.matcher=="Edit") | .hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit","hooks":[{"type":"command","command":"%s"}]}]}}\n' "$guardcmd" > "$ws/harness/claude/settings.json"
+agent-ops link >/dev/null 2>&1
+eq "an entry that already covers shell commands is not duplicated" "1" \
+  "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
 
 echo "attach and retire"
 src="$work/src-repo.$$"
