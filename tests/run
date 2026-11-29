@@ -169,7 +169,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 done
 wait
 made="$(cat "$work"/conc.* | grep -c '^reviewer-sh-' || true)"
-registered="$(ls "$cws/agents" | grep -c '^reviewer-sh-' || true)"
+registered="$(find "$cws/agents" -mindepth 1 -maxdepth 1 -name 'reviewer-sh-*' | wc -l | tr -d ' ')"
 eq "every parallel spawn that reported success is registered, and nothing else" "$made" "$registered"
 eq "all ten parallel spawns succeed" "10" "$made"
 eq "Claude trusts every registered agent's folder" "$((registered + 1))" \
@@ -184,6 +184,25 @@ done
 eq "no agent's trust entry was lost or duplicated" "0" "$missing"
 t  "no temporary config files are left behind" sh -c "! ls '$cws/harness/claude' '$cws/harness/codex' | grep -q '\.tmp'"
 rm -f "$work"/conc.*
+# All or nothing: a failure in the second write restores the first.
+printf '{"keep":1}\n' > "$cws/harness/claude/.claude.json"; chmod 600 "$cws/harness/claude/.claude.json"
+cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+mv "$cws/harness/codex/config.toml" "$work/codex.saved"; mkdir "$cws/harness/codex/config.toml"
+nagents="$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+tn "spawn fails when the Codex write fails" env AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start
+eq "and registers no agent" "$nagents" "$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+t  "the Claude config is restored byte for byte" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
+eq "with its mode" "600" "$(stat -c %a "$cws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$cws/harness/claude/.claude.json")"
+t  "no backup or temporary files are left" sh -c "! ls -a '$cws/harness/claude' | grep -qE '\.(tmp|bak)'"
+t  "and the trust lock is released" test ! -e "$cws/.trust.lock"
+rmdir "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
+if [ "$(id -u)" != "0" ]; then
+  chmod 400 "$cws/harness/codex/config.toml"; cp -p "$cws/harness/codex/config.toml" "$work/codex.before"
+  tn "spawn refuses when a config file is read-only" env AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start
+  t  "leaving the read-only file untouched" cmp -s "$work/codex.before" "$cws/harness/codex/config.toml"
+  t  "and the Claude config too" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
+  chmod 600 "$cws/harness/codex/config.toml"
+fi
 
 echo "messaging"
 m1="$(echo "do the first thing" | AGENT_ID="$coord" lane-send "$dev1" item --item T-1 - 2>/dev/null)"
