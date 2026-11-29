@@ -96,12 +96,30 @@ if [ "$trust" = "true" ]; then
   if [ -f "$ct" ] && grep -qF "$folder" "$ct"; then
     ao_die "$ct already mentions $folder; remove that entry and spawn again"
   fi
-  if [ ! -s "$cj" ]; then (umask 077; printf '{}\n' > "$cj"); fi
-  cp -p "$cj" "$cj.tmp.$$"
-  jq --arg d "$folder" "$trust_jq" "$cj" > "$cj.tmp.$$" || { rm -f "$cj.tmp.$$"; ao_die "could not update $cj"; }
-  mv "$cj.tmp.$$" "$cj"
+  for f in "$cj" "$ct"; do
+    if [ -e "$f" ] && [ ! -w "$f" ]; then ao_die "$f is not writable; make it writable and spawn again"; fi
+  done
+  # All or nothing: back up both files; if any write fails, restore both.
+  had_cj=0; had_ct=0
+  if [ -f "$cj" ]; then cp -p "$cj" "$cj.bak.$$" || ao_die "could not back up $cj"; had_cj=1; fi
+  if [ -f "$ct" ]; then cp -p "$ct" "$ct.bak.$$" || { rm -f "$cj.bak.$$"; ao_die "could not back up $ct"; }; had_ct=1; fi
+  trust_restore() {
+    rm -f "$cj.tmp.$$"
+    if [ "$had_cj" = 1 ]; then mv -f "$cj.bak.$$" "$cj"; else rm -f "$cj"; fi
+    if [ "$had_ct" = 1 ]; then mv -f "$ct.bak.$$" "$ct"; elif [ -f "$ct" ]; then rm -f "$ct"; fi
+  }
   key="$(printf '%s' "$folder" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  (umask 077; printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$key" >> "$ct")
+  if ! {
+    if [ "$had_cj" = 0 ]; then (umask 077; printf '{}\n' > "$cj"); fi &&
+    cp -p "$cj" "$cj.tmp.$$" &&
+    jq --arg d "$folder" "$trust_jq" "$cj" > "$cj.tmp.$$" &&
+    mv "$cj.tmp.$$" "$cj" &&
+    (umask 077; printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$key" >> "$ct")
+  } 2>/dev/null; then
+    trust_restore
+    ao_die "could not record folder trust in $cj and $ct; both are unchanged"
+  fi
+  rm -f "$cj.bak.$$" "$ct.bak.$$"
   ao_unlock "$trust_lock"
   have_lock=0
   trap - EXIT
