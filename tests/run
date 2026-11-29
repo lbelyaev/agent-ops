@@ -100,21 +100,32 @@ eq "as trusted" "trust_level = \"trusted\"" "$(grep -A1 -xF "[projects.\"$ws/age
 t  "keeps the other Codex settings" grep -qx 'x = 1' "$ws/harness/codex/config.toml"
 tn "trusts nothing beyond the agent's own folder" grep -qxF "[projects.\"$ws\"]" "$ws/harness/codex/config.toml"
 agent-ops retire "$dev3" >/dev/null 2>&1
-r3="$ws/agents/reviewer-sh-3/ws"; r4="$ws/agents/reviewer-sh-4/ws"
-printf '[projects."%s"]\ntrust_level = "untrusted"\nmodel = "m3"\n\n[projects."%s"]\nmodel = "m4"\n\n[other]\ny = 2\n' "$r3" "$r4" > "$ws/harness/codex/config.toml"
+r3="$ws/agents/reviewer-sh-3/ws"
+printf '[projects."%s"]\ntrust_level = "untrusted"\n' "$r3" > "$ws/harness/codex/config.toml"
 chmod 600 "$ws/harness/codex/config.toml"
+cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
+nagents="$(ls "$ws/agents" | wc -l | tr -d ' ')"
+tn "spawn refuses when the Codex config already mentions the new agent's folder" agent-ops spawn reviewer sh --parent "$coord" --no-start
+eq "and registers no agent" "$nagents" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
+t  "leaves the Codex config byte for byte" cmp -s "$work/codex.before" "$ws/harness/codex/config.toml"
+printf '[other]\nnote = """\n[not-a-table]\nkeep me\n"""\ny = 2\n' > "$ws/harness/codex/config.toml"
+cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
 rv3="$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
-rv4="$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
-eq "the next agents are the ones prepared" "reviewer-sh-3 reviewer-sh-4" "$rv3 $rv4"
-codex_table() { awk -v h="[projects.\"$1\"]" '$0==h{on=1;next} /^\[/{on=0} on' "$ws/harness/codex/config.toml"; }
-eq "an existing untrusted Codex table becomes trusted" "trust_level = \"trusted\"" "$(codex_table "$r3" | grep '^trust_level')"
-t  "keeping its other keys" sh -c "printf '%s\n' \"\$1\" | grep -qx 'model = \"m3\"'" _ "$(codex_table "$r3")"
-eq "a Codex table without a trust level gets one" "trust_level = \"trusted\"" "$(codex_table "$r4" | grep '^trust_level')"
-t  "keeping its other keys too" sh -c "printf '%s\n' \"\$1\" | grep -qx 'model = \"m4\"'" _ "$(codex_table "$r4")"
-eq "and adds no second table for the folder" "1" "$(grep -cxF "[projects.\"$r4\"]" "$ws/harness/codex/config.toml")"
-eq "other tables are untouched" "y = 2" "$(awk '$0=="[other]"{on=1;next} /^\[/{on=0} on' "$ws/harness/codex/config.toml" | grep '^y')"
+eq "after the hand edit is removed, the agent is created" "reviewer-sh-3" "$rv3"
+eq "existing Codex content is kept byte for byte, multiline strings included" \
+  "$(cat "$work/codex.before")" "$(head -n "$(wc -l < "$work/codex.before")" "$ws/harness/codex/config.toml")"
+eq "trust is appended as the folder's own table" "[projects.\"$r3\"]|trust_level = \"trusted\"" \
+  "$(tail -n 2 "$ws/harness/codex/config.toml" | paste -sd '|' -)"
 eq "keeps the Codex config file private" "600" "$(stat -c %a "$ws/harness/codex/config.toml" 2>/dev/null || stat -f %Lp "$ws/harness/codex/config.toml")"
-agent-ops retire "$rv3" >/dev/null 2>&1; agent-ops retire "$rv4" >/dev/null 2>&1
+printf '{"projects":[]}\n' > "$ws/harness/claude/.claude.json"
+cp -p "$ws/harness/claude/.claude.json" "$work/claude.before"
+nagents="$(ls "$ws/agents" | wc -l | tr -d ' ')"
+tn "spawn refuses when the Claude config has a shape the trust update cannot apply to" agent-ops spawn reviewer sh --parent "$coord" --no-start
+eq "and registers no agent there either" "$nagents" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
+t  "leaves that Claude config byte for byte" cmp -s "$work/claude.before" "$ws/harness/claude/.claude.json"
+printf '{}\n' > "$ws/harness/claude/.claude.json"
+eq "after repair the next id is used" "reviewer-sh-4" "$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
+agent-ops retire "$rv3" >/dev/null 2>&1; agent-ops retire reviewer-sh-4 >/dev/null 2>&1
 
 echo "advisor-first workspace"
 agent-ops workspace-add topo >/dev/null 2>&1
