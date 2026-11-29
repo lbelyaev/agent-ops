@@ -1,6 +1,6 @@
 # Dev agents. Also applied to reviewer agents. Comment and force-push rules are in all.deny.
 ^gh[[:space:]]+pr[[:space:]]+merge ## dev and reviewer agents never merge
-^gh[[:space:]]+pr[[:space:]]+review.*[[:space:]](--approve|-a)([[:space:]]|$) ## dev and reviewer agents never approve
+^gh[[:space:]]+pr[[:space:]]+review.*[[:space:]](--approve(=[^[:space:]]*)?|-[chr]*a[^[:space:]]*)([[:space:]]|$) ## dev and reviewer agents never approve
 ^gh[[:space:]]+workflow[[:space:]]+run ## dev and reviewer agents never dispatch workflows
 ^gh[[:space:]]+release([[:space:]]|$) ## dev and reviewer agents never release
 ^gh[[:space:]]+api.*[[:space:]]/?repos/[^[:space:]]*/(merge|dispatches)([^[:alnum:]]|$) ## no merging or dispatching through the API

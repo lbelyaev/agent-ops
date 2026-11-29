@@ -179,28 +179,49 @@ restore() { local x="${1//$US/ }"; printf '%s' "${x//$NL/$'\n'}"; }
 
 # effective <words...>: the command that actually runs, as words. Prefixes are
 # dropped (VAR=x, env, command, exec, nohup, time, nice, timeout, sudo, xargs,
-# shell keywords such as do/then/!), and so are git and gh options before the
-# subcommand, so "git -C . push" reads as "git push".
+# also given by path, with their options and option values, and shell keywords
+# such as do/then/!), and so are git and gh options before the subcommand, so
+# "git -C . push" reads as "git push". env -S splits its string into the
+# command. command -v/-V only looks names up, so it runs nothing.
 effective() {
-  local p
+  local p o v
   while [ $# -gt 0 ]; do
     case "$1" in
       [A-Za-z_]*=*)
         case "${1%%=*}" in *[!A-Za-z0-9_]*) break ;; esac
-        shift ;;
-      env|command|builtin|exec|nohup|time|nice|timeout|sudo|xargs|'!'|'{'|do|then|else|elif|if|while|until)
-        p="$1"; shift
-        while [ $# -gt 0 ]; do
-          case "$p:$1" in
-            env:-u|env:-C|sudo:-[ugChprtU]|xargs:-[ILnPdEas]|nice:-n|timeout:-[sk]|exec:-a) shift 2 ;;
-            *:--) shift; break ;;
-            *:-*) shift ;;
-            timeout:*) shift; break ;;
-            *) break ;;
-          esac
-        done ;;
+        shift; continue ;;
+    esac
+    p="${1##*/}"
+    case "$p" in
+      env|command|builtin|exec|nohup|time|nice|timeout|sudo|xargs|'!'|'{'|do|then|else|elif|if|while|until) ;;
       *) break ;;
     esac
+    shift
+    while [ $# -gt 0 ]; do
+      o="$1"; v=""
+      case "$p:$o" in
+        command:-*[vV]*) printf 'command'; printf ' %s' "$@"; return 0 ;;
+        env:-S|env:--split-string) v="${2:-}"; shift 2 ;;
+        env:-S*) v="${o#-S}"; shift ;;
+        env:--split-string=*) v="${o#*=}"; shift ;;
+        env:-u|env:-C|env:--unset|env:--chdir|\
+        sudo:-[ugChprtUDRT]|sudo:--user|sudo:--group|sudo:--host|sudo:--prompt|sudo:--role|sudo:--type|\
+        sudo:--other-user|sudo:--close-from|sudo:--chdir|sudo:--chroot|sudo:--command-timeout|\
+        xargs:-[ILnPdEas]|xargs:--max-args|xargs:--max-procs|xargs:--delimiter|xargs:--arg-file|\
+        xargs:--max-chars|xargs:--process-slot-var|\
+        nice:-n|nice:--adjustment|timeout:-[sk]|timeout:--signal|timeout:--kill-after|exec:-a) shift 2; continue ;;
+        *:--) shift; break ;;
+        *:-*) shift; continue ;;
+        timeout:*) shift; break ;;
+        *) break ;;
+      esac
+      # env -S: the string is the command and its first arguments.
+      set -f
+      # shellcheck disable=SC2086 # split the string into words on purpose
+      set -- ${v//$US/ } "$@"
+      set +f
+      break
+    done
   done
   [ $# -gt 0 ] || return 0
   p="$1"; shift
