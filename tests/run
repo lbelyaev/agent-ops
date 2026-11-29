@@ -196,8 +196,31 @@ eq "with its mode" "600" "$(stat -c %a "$cws/harness/claude/.claude.json" 2>/dev
 t  "no backup or temporary files are left" sh -c "! ls -a '$cws/harness/claude' | grep -qE '\.(tmp|bak)'"
 t  "and the trust lock is released" test ! -e "$cws/.trust.lock"
 rmdir "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
+# Interrupted mid-write: the Codex append waits on a named pipe, so the spawn is
+# paused right after the Claude write; then it gets SIGTERM.
+mv "$cws/harness/codex/config.toml" "$work/codex.saved"; mkfifo "$cws/harness/codex/config.toml"
+printf '{"keep":2}\n' > "$cws/harness/claude/.claude.json"; chmod 600 "$cws/harness/claude/.claude.json"
+rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+nagents="$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+(AGENT_ID="$cco" AGENT_WORKSPACE=conc exec agent-ops spawn reviewer sh --no-start >/dev/null 2>&1) &
+sp=$!
+n=0
+while cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+t  "the spawn is paused after the Claude write" sh -c "! cmp -s '$work/claude.before' '$cws/harness/claude/.claude.json'"
+kill -TERM "$sp" 2>/dev/null
+wait "$sp" 2>/dev/null
+(exec 9<>"$cws/harness/codex/config.toml"; sleep 1) &   # read-write open never blocks; frees a paused writer
+wait
+rm -f "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
+eq "an interrupted spawn registers no agent" "$nagents" "$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+t  "the Claude config is restored byte for byte" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
+eq "with its mode" "600" "$(stat -c %a "$cws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$cws/harness/claude/.claude.json")"
+t  "no backup or temporary files are left after the interruption" sh -c "! ls -a '$cws/harness/claude' '$cws/harness/codex' | grep -qE '\.(tmp|bak)'"
+t  "and the trust lock is released" test ! -e "$cws/.trust.lock"
+printf '{}\n' > "$cws/harness/claude/.claude.json"
 if [ "$(id -u)" != "0" ]; then
   chmod 400 "$cws/harness/codex/config.toml"; rm -f "$work/codex.before"; cp -p "$cws/harness/codex/config.toml" "$work/codex.before"
+  rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
   tn "spawn refuses when a config file is read-only" env AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start
   t  "leaving the read-only file untouched" cmp -s "$work/codex.before" "$cws/harness/codex/config.toml"
   t  "and the Claude config too" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
