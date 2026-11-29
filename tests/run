@@ -157,6 +157,34 @@ tn "and is not told that only the advisor talks to the owner" grep -q "Only the 
 t  "the quick start creates the advisor first" grep -q "agent-ops spawn advisor claude --parent owner" "$repo/README.md"
 tn "and does not create the coordinator from the owner" grep -qE "^ +agent-ops spawn coordinator claude" "$repo/README.md"
 
+echo "parallel spawns with folder trust"
+agent-ops workspace-add conc >/dev/null 2>&1
+cws="$state/conc"
+grep -v -E '^(trust_agent_folders|lane_cap)[[:space:]]*=' "$cws/workspace.toml" > "$cws/workspace.toml.new"
+printf 'harness_sh = "sleep 300"\ntrust_agent_folders = true\nlane_cap = 20\n' >> "$cws/workspace.toml.new"
+mv "$cws/workspace.toml.new" "$cws/workspace.toml"
+cco="$(AGENT_WORKSPACE=conc agent-ops spawn coordinator sh --no-start 2>/dev/null)"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  (AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start > "$work/conc.$i" 2>/dev/null) &
+done
+wait
+made="$(cat "$work"/conc.* | grep -c '^reviewer-sh-' || true)"
+registered="$(ls "$cws/agents" | grep -c '^reviewer-sh-' || true)"
+eq "every parallel spawn that reported success is registered, and nothing else" "$made" "$registered"
+eq "all ten parallel spawns succeed" "10" "$made"
+eq "Claude trusts every registered agent's folder" "$((registered + 1))" \
+  "$(jq '[.projects | to_entries[] | select(.value.hasTrustDialogAccepted == true)] | length' "$cws/harness/claude/.claude.json" 2>/dev/null)"
+eq "Codex has exactly one table per registered agent" "$((registered + 1))" "$(grep -c '^\[projects\.' "$cws/harness/codex/config.toml")"
+missing=0
+for d in "$cws"/agents/*/; do
+  f="${d%/}/ws"
+  [ "$(jq -r --arg d "$f" '.projects[$d].hasTrustDialogAccepted' "$cws/harness/claude/.claude.json")" = "true" ] || missing=$((missing + 1))
+  [ "$(grep -cxF "[projects.\"$f\"]" "$cws/harness/codex/config.toml")" = "1" ] || missing=$((missing + 1))
+done
+eq "no agent's trust entry was lost or duplicated" "0" "$missing"
+t  "no temporary config files are left behind" sh -c "! ls '$cws/harness/claude' '$cws/harness/codex' | grep -q '\.tmp'"
+rm -f "$work"/conc.*
+
 echo "messaging"
 m1="$(echo "do the first thing" | AGENT_ID="$coord" lane-send "$dev1" item --item T-1 - 2>/dev/null)"
 m2="$(AGENT_ID="$coord" lane-send "$dev1" item --item T-2 --body "do the second thing" 2>/dev/null)"
