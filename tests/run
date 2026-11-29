@@ -155,6 +155,25 @@ tn "a comment edit inside bash -c is seen" g dev "bash -c \"gh pr comment 3 --ed
 tn "a force push inside bash -lc is seen" g dev "bash -lc 'git push origin +agent/me/dev-sh-1/T-1'"
 tn "a force push inside eval is seen" g dev "eval 'git push origin +agent/me/dev-sh-1/T-1'"
 tn "a long option before -c does not hide the script" g dev "bash --norc -c 'git push origin +agent/me/dev-sh-1/T-1'"
+t  "a heredoc commit message that mentions a force push is fine" g dev "git commit -m \"\$(cat <<'EOF'
+Explain why we never git push --force; see comments/12
+
+Co-Authored-By: a <b@c>
+EOF
+)\""
+t  "writing a file with a heredoc is data, not commands" g dev "cat <<'EOF' > notes.md
+gh api -X PATCH repos/o/r/issues/comments/1
+git push origin +x
+EOF"
+tn "a heredoc fed to a shell is read as commands" g dev "bash <<'EOF'
+git push origin +agent/me/dev-sh-1/T-1
+EOF"
+tn "commands after a heredoc are still checked" g dev "cat <<EOF > notes.md
+hello
+EOF
+git push origin +agent/me/dev-sh-1/T-1"
+tn "a << that is not a heredoc does not hide later commands" g dev "echo \$((1<<2))
+git push origin +agent/me/dev-sh-1/T-1"
 tn "overriding a token inside \$( ) is seen" g dev "echo \$(GH_TOKEN=x gh api user)"
 tn "a merge wrapped in sh -c is still seen" g dev "sh -c 'gh pr merge 3 --squash'"
 tn "nobody may read SSH keys" g dev "cat ~/.ssh/id_ed25519"
