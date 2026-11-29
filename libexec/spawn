@@ -85,13 +85,15 @@ if [ "$trust" = "true" ]; then
   trust_lock="$ws/.trust.lock"
   have_lock=0; in_write=0
   had_cj=0; had_ct=0; made_cj=0; made_ct=0
-  # Undo a write in progress. Deletes only files this spawn created itself.
+  # Undo a write in progress. Deletes only files this spawn created itself, and
+  # never stops part-way, so the id and the lock are always freed afterwards.
   trust_restore() {
-    rm -f "$cj.tmp.$$"
-    if [ "$had_cj" = 1 ]; then mv -f "$cj.bak.$$" "$cj"
-    else rm -f "$cj.bak.$$"; if [ "$made_cj" = 1 ]; then rm -f "$cj"; fi; fi
-    if [ "$had_ct" = 1 ]; then mv -f "$ct.bak.$$" "$ct"
-    else rm -f "$ct.bak.$$"; if [ "$made_ct" = 1 ]; then rm -f "$ct"; fi; fi
+    rm -f "$cj.tmp.$$" 2>/dev/null || true
+    if [ "$had_cj" = 1 ] && [ -f "$cj.bak.$$" ]; then mv -f "$cj.bak.$$" "$cj" 2>/dev/null || true
+    elif [ "$had_cj" = 0 ] && [ "$made_cj" = 1 ]; then rm -f "$cj" 2>/dev/null || true; fi
+    if [ "$had_ct" = 1 ] && [ -f "$ct.bak.$$" ]; then mv -f "$ct.bak.$$" "$ct" 2>/dev/null || true
+    elif [ "$had_ct" = 0 ] && [ "$made_ct" = 1 ]; then rm -f "$ct" 2>/dev/null || true; fi
+    rm -f "$cj.bak.$$" "$ct.bak.$$" 2>/dev/null || true
   }
   # Any exit, including SIGTERM or Ctrl-C, undoes a write in progress, frees the
   # claimed id and releases the lock (only if this process holds it).
@@ -126,11 +128,15 @@ if [ "$trust" = "true" ]; then
   } 2>/dev/null; then
     ao_die "could not record folder trust in $cj and $ct; both are unchanged"
   fi
-  rm -f "$cj.bak.$$" "$ct.bak.$$"
+  # Commit: both writes succeeded. Ignore Ctrl-C and SIGTERM for these few
+  # steps, so an interruption either rolls everything back (before this point)
+  # or the spawn completes (from here on), never something in between.
+  trap '' INT TERM HUP
   in_write=0
+  rm -f "$cj.bak.$$" "$ct.bak.$$"
   ao_unlock "$trust_lock"
   have_lock=0
-  trap - EXIT
+  trap - EXIT INT TERM HUP
 fi
 
 dir="$ws/agents/$id"
