@@ -150,6 +150,7 @@ tn "dev may not push to main by full ref" g dev "git push origin HEAD:refs/heads
 tn "nor by a bare full ref" g dev "git push origin refs/heads/main"
 tn "dev may not merge through GraphQL" g dev "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\", expectedHeadOid: \"0123abc\"}) { clientMutationId } }'"
 t  "a GraphQL comment that mentions mergePullRequest is fine" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"Document mergePullRequest behaviour\"}) { clientMutationId } }'"
+t  "a GraphQL comment that mentions deleteIssueComment is fine" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"never call deleteIssueComment here\"}) { clientMutationId } }'"
 t  "a new comment that discusses --edit-last is fine" g dev "gh pr comment 3 --body 'Please do not use --edit-last'"
 t  "a PR body that mentions a force push is fine" g dev "gh pr create --title x --body 'never git push --force here'"
 t  "a comment that names a token variable is fine" g dev "gh pr comment 3 -b 'set GH_TOKEN= in your shell'"
