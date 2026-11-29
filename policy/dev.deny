@@ -4,6 +4,7 @@
 ^gh[[:space:]]+workflow[[:space:]]+run ## dev and reviewer agents never dispatch workflows
 ^gh[[:space:]]+release([[:space:]]|$) ## dev and reviewer agents never release
 ^gh[[:space:]]+api.*[[:space:]]/?repos/[^[:space:]]*/(merge|dispatches)([^[:alnum:]]|$) ## no merging or dispatching through the API
-^git[[:space:]]+push.*[[:space:]:](main|master)([[:space:]]|$) ## never push to the default branch
+^gh[[:space:]]+api[[:space:]]+graphql.*(mergePullRequest|enablePullRequestAutoMerge) ## dev and reviewer agents never merge
+^git[[:space:]]+push.*[[:space:]:](refs/heads/)?(main|master)([[:space:]]|$) ## never push to the default branch
 ^git[[:space:]]+tag([[:space:]]|$) ## dev and reviewer agents never tag
 ^git[[:space:]]+push.*[[:space:]]--tags([[:space:]]|$) ## dev and reviewer agents never tag
