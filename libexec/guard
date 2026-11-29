@@ -79,29 +79,62 @@ esac
 #   text in a message or body cannot look like an option or a command.
 # - A heredoc body is one argument at the end of its command, so it is data,
 #   unless the command is a shell, which runs it.
-# - A script run with sh -c, bash -lc (any shell, any -...c flag), eval, a
-#   heredoc fed to a shell, $( ) or backticks is read as commands of its own.
-US=$'\037'; NL=$'\036'
+# - A script run with sh -c, bash -lc (any shell, any -...c flag), eval or a
+#   heredoc fed to a shell is read as commands of its own, and so is a $( ) or
+#   backtick substitution where the shell runs it: unquoted, in double quotes,
+#   or in a heredoc with an unquoted delimiter. In single quotes it is text.
+#   The tokenizer prints each substitution after the commands, on a line that
+#   starts with \035.
+US=$'\037'; NL=$'\036'; SUB=$'\035'; BAD=$'\034'  # BAD: the tokenizer failed
 tokenize() {
-  printf '%s' "$1" | awk 'BEGIN { RS = "\001"; US = "\037"; NL = "\036" }
+  printf '%s' "$1" | awk 'BEGIN { RS = "\001"; US = "\037"; NL = "\036"; SUB = "\035" }
 function ws(c) { return c == "\n" ? NL : (c ~ /[ \t]/ ? US : c) }
+function wsall(t,   r, k) { r = ""; for (k = 1; k <= length(t); k++) r = r ws(substr(t, k, 1)); return r }
 function flush() {
   if (tok == "") return
-  if (want) { if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*$/) delim = tok; want = 0 }
-  out = out (mid ? " " : "") tok; tok = ""; mid = 1
+  if (want) { if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*$/) { delim = tok; delimq = tq }; want = 0 }
+  out = out (mid ? " " : "") tok; tok = ""; mid = 1; tq = 0
+}
+function addsub(t) { gsub(/\n/, NL, t); subs = subs "\n" SUB t }
+# paren(t, k): index of the ) that closes the $( starting at k, or length(t)
+function paren(t, k,   d, m, c) {
+  d = 1; m = length(t)
+  for (k = k + 2; k <= m; k++) {
+    c = substr(t, k, 1)
+    if (c == "\\") { k++; continue }
+    if (c == "\047") { while (k < m && substr(t, ++k, 1) != "\047") ; continue }
+    if (c == "(") d++
+    if (c == ")" && --d == 0) return k
+  }
+  return m
+}
+# tick(t, k): index of the backtick that closes the one at k, or length(t)
+function tick(t, k,   m) {
+  m = length(t)
+  for (k = k + 1; k <= m; k++) { if (substr(t, k, 1) == "\\") { k++; continue }; if (substr(t, k, 1) == "`") return k }
+  return m
+}
+# live(t, k): if a substitution starts at k, record it and return its last index
+function live(t, k,   c, e) {
+  c = substr(t, k, 1)
+  if (c == "$" && substr(t, k + 1, 1) == "(" && substr(t, k + 2, 1) != "(") { e = paren(t, k); addsub(substr(t, k + 2, e - k - 2)); return e }
+  if (c == "`") { e = tick(t, k); addsub(substr(t, k + 1, e - k - 1)); return e }
+  return 0
 }
 {
-  s = $0; n = length(s); out = ""; tok = ""; q = ""; mid = 0; want = 0; delim = ""; strip = 0
+  s = $0; n = length(s); out = ""; subs = ""; tok = ""; q = ""; mid = 0; want = 0; delim = ""; strip = 0; tq = 0
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1)
     if (q == "\047") { if (c == "\047") q = ""; else tok = tok ws(c); continue }
     if (q == "\"") {
       if (c == "\"") { q = ""; continue }
-      if (c == "\\" && i < n) { i++; c = substr(s, i, 1) }
+      if (c == "\\" && i < n) { i++; c = substr(s, i, 1); tok = tok ws(c); continue }
+      if ((e = live(s, i))) { tok = tok wsall(substr(s, i, e - i + 1)); i = e; continue }
       tok = tok ws(c); continue
     }
-    if (c == "\\" && i < n) { i++; c = substr(s, i, 1); if (c != "\n") tok = tok ws(c); continue }
-    if (c == "\047" || c == "\"") { q = c; continue }
+    if (c == "\\" && i < n) { i++; c = substr(s, i, 1); tq = 1; if (c != "\n") tok = tok ws(c); continue }
+    if (c == "\047" || c == "\"") { q = c; tq = 1; continue }
+    if ((e = live(s, i))) { tok = tok wsall(substr(s, i, e - i + 1)); i = e; continue }
     if (c == "<" && substr(s, i + 1, 1) == "<" && substr(s, i + 2, 1) != "<") {
       flush(); op = "<<"; i++
       if (substr(s, i + 1, 1) == "-") { op = "<<-"; i++ }
@@ -124,6 +157,7 @@ function flush() {
         }
         delim = ""
         if (found) {
+          if (!delimq) for (k = 1; k <= length(body); k++) if ((e = live(body, k))) k = e
           gsub(/[ \t]/, US, body)
           out = out (mid ? " " : "") (body == "" ? NL : body) "\n"; mid = 0
           i--; continue
@@ -136,8 +170,8 @@ function flush() {
     tok = tok c
   }
   flush()
-  printf "%s", out
-}'
+  printf "%s%s", out, subs
+}' || printf '\n%s' "$BAD"
 }
 
 # restore <word>: the argument as the program receives it.
@@ -146,18 +180,17 @@ restore() { local x="${1//$US/ }"; printf '%s' "${x//$NL/$'\n'}"; }
 # expand <script> <depth>: the script's commands, one per line, followed by the
 # commands of any script they run.
 expand() {
-  local line w shell next rest heredoc inner d="$2"
+  local line w shell next rest heredoc d="$2"
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
+    case "$line" in
+      "$SUB"*)
+        # A substitution: a script of its own (past the depth limit, its text).
+        if [ "$d" -lt 4 ]; then expand "$(restore "${line#?}")" $((d + 1)); else printf '%s\n' "$(restore "${line#?}")"; fi
+        continue ;;
+    esac
     printf '%s\n' "$line"
     [ "$d" -lt 4 ] || continue
-    # $( ) and backticks: check what is inside as a script of its own.
-    case "$line" in
-      *'$('*|*'`'*)
-        inner="$(restore "$line")"
-        inner="${inner//\$(/ ; }"; inner="${inner//)/ ; }"; inner="${inner//\`/ ; }"
-        expand "$inner" $((d + 1)) ;;
-    esac
     shell=0; next=0; rest=""; heredoc=0
     set -f
     # shellcheck disable=SC2086 # split the line into its words on purpose
@@ -182,6 +215,10 @@ $(tokenize "$1")
 EOF
 }
 lines="$(expand "$cmd" 0)"
+# Fail closed, even in warn mode: a command that cannot be read is not checked.
+case "$lines" in
+  *"$BAD"*) record "blocked" "unreadable"; echo "agent-ops guard: blocked: the command could not be read" >&2; exit 2 ;;
+esac
 
 # Policy lines, one rule each:
 #   <extended regex> ## <reason>                     block when a command matches

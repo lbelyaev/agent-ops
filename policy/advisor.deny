@@ -4,6 +4,6 @@ gh[[:space:]]+workflow[[:space:]]+(run|enable|disable) ## the advisor is read-on
 gh[[:space:]]+run[[:space:]]+(rerun|cancel|delete) ## the advisor is read-only on GitHub
 gh[[:space:]]+release([[:space:]]|$) ## the advisor is read-only on GitHub
 gh[[:space:]]+repo[[:space:]]+(create|delete|edit|fork|rename|archive) ## the advisor is read-only on GitHub
-gh[[:space:]]+api.*[[:space:]](-X|--method)[[:space:]=]*(POST|PUT|PATCH|DELETE) ## the advisor is read-only on GitHub
+gh[[:space:]]+api.*[[:space:]](-[[:alnum:]]*X|--method)[[:space:]=]*(POST|PUT|PATCH|DELETE) ## the advisor is read-only on GitHub
 gh[[:space:]]+api.*[[:space:]](-f|-F|--field|--raw-field|--input)([[:space:]=]|$) ## the advisor is read-only on GitHub
 git[[:space:]]+(commit|push|merge|rebase|reset|tag)([[:space:]]|$) ## the advisor does not change code
