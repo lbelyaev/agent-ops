@@ -9,17 +9,20 @@ if [ -n "${AGENT_ID:-}" ]; then ao_die "link is run by the owner, not by an agen
 ws="$(ao_ws)"
 guard="$(printf '%q' "$AO_HOME/bin/agent-ops") guard"
 
-# add_hook <file> <entry json>: append the entry unless a hook already runs the guard.
+# add_hook <file> <entry json> [tool]: append the entry unless an entry that
+# covers the tool (no matcher, "*", or a matcher naming it) already runs the guard.
 add_hook() {
-  local f="$1" entry="$2"
+  local f="$1" entry="$2" tool="${3:-}"
   mkdir -p "$(dirname "$f")"
   # Settings can hold secrets: a new file is the owner's only, an existing one keeps its mode.
   if [ ! -s "$f" ]; then (umask 077; printf '{}\n' > "$f"); fi
   cp -p "$f" "$f.tmp"
-  jq --arg g "$guard" --argjson entry "$entry" '
+  jq --arg g "$guard" --arg tool "$tool" --argjson entry "$entry" '
+    def covers: (.matcher // "") as $m
+      | $tool == "" or $m == "" or $m == "*" or ($m | split("|") | index($tool) != null);
     .hooks = (.hooks // {}) |
     .hooks.PreToolUse = (.hooks.PreToolUse // []) |
-    if ([.hooks.PreToolUse[].hooks[]? | select(.command == $g)] | length) > 0 then .
+    if ([.hooks.PreToolUse[] | select(covers) | .hooks[]? | select(.command == $g)] | length) > 0 then .
     else .hooks.PreToolUse += [$entry] end' "$f" > "$f.tmp" \
     || { rm -f "$f.tmp"; ao_die "could not update $f (is it valid JSON?)"; }
   mv "$f.tmp" "$f"
@@ -27,7 +30,7 @@ add_hook() {
 
 # Claude Code: settings.json, guard on shell commands only.
 add_hook "$ws/harness/claude/settings.json" \
-  "$(jq -nc --arg g "$guard" '{matcher: "Bash", hooks: [{type: "command", command: $g}]}')"
+  "$(jq -nc --arg g "$guard" '{matcher: "Bash", hooks: [{type: "command", command: $g}]}')" Bash
 
 # Codex: hooks.json. Codex passes every tool call; the guard ignores non-shell ones.
 add_hook "$ws/harness/codex/hooks.json" \

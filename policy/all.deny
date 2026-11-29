@@ -2,12 +2,13 @@
 #   <extended regex> ## <reason>                     block when the command matches
 #   <extended regex> !! <extended regex> ## <reason>  block when the first matches and the second does not
 # POSIX character classes only, so it behaves the same with BSD and GNU grep.
-# Commands are matched with quotes removed (see libexec/guard), so write rules
-# for the words the program receives, not for how they were quoted.
-# Each command (split at unquoted | ; & and newlines) is matched on its own,
-# so .* never reaches into the next command.
+# Rules see each command as its words, one command per line (see libexec/guard):
+# quoting changes nothing, [[:space:]] separates words and never matches inside
+# an argument, and .* never reaches into the next command. Write options as
+# [[:space:]]--flag so text inside a message cannot match them.
+# The credential-path rules below match anywhere on purpose, even in text.
 gh[[:space:]]+auth([[:space:]]|$) ## GitHub login is managed by agent-ops
-(^|[^[:alnum:]_])(GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_CONFIG_GLOBAL|GIT_SSH_COMMAND|SSH_AUTH_SOCK)= ## agent credentials and git config must not be overridden
+(^|[[:space:]])(GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_CONFIG_GLOBAL|GIT_SSH_COMMAND|SSH_AUTH_SOCK)= ## agent credentials and git config must not be overridden
 \.ssh(/|[[:space:]]|$) ## SSH keys are off limits
 security[[:space:]]+(find|dump|export|unlock|add|delete)- ## the Keychain is off limits
 credential-osxkeychain|git[[:space:]]+credential[[:space:]]+(fill|approve|reject) ## credential helpers are off limits
@@ -16,7 +17,7 @@ agent-ops[[:space:]]+(login|token) ## tokens are handed out by the gh and git wr
 (^|[[:space:]])--admin([[:space:]]|$) ## admin overrides are never allowed
 git[[:space:]]+push.*[[:space:]](--force|-f)([[:space:]]|$) ## no force push; use --force-with-lease on your own branch
 git[[:space:]]+push.*[[:space:]]\+[^[:space:]] ## no force push by a + refspec; use --force-with-lease on your own branch
-gh[[:space:]]+(pr|issue)[[:space:]]+comment.*--(edit-last|delete-last) ## comments are never edited or deleted
-gh[[:space:]]+api.*(-X|--method)[[:space:]=]*(PATCH|DELETE).*[[:space:]]/?repos/[^[:space:]]+/comments/[0-9]+([^0-9]|$) ## comments are never edited or deleted
+gh[[:space:]]+(pr|issue)[[:space:]]+comment.*[[:space:]]--(edit-last|delete-last)([[:space:]=]|$) ## comments are never edited or deleted
+gh[[:space:]]+api.*[[:space:]](-X|--method)[[:space:]=]*(PATCH|DELETE)([[:space:]].*)?[[:space:]]/?repos/[^[:space:]]+/comments/[0-9]+([^0-9]|$) ## comments are never edited or deleted
 gh[[:space:]]+api.*[[:space:]]/?repos/[^[:space:]]+/comments/[0-9]+([^0-9].*)?[[:space:]](-X|--method)[[:space:]=]*(PATCH|DELETE) ## comments are never edited or deleted
 gh[[:space:]]+api[[:space:]]+graphql.*(update|delete)[A-Za-z]*Comment ## comments are never edited or deleted
