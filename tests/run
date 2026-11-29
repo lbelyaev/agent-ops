@@ -149,8 +149,13 @@ t  "a rule does not reach into the next command" g dev "git push origin agent/me
 tn "dev may not push to main by full ref" g dev "git push origin HEAD:refs/heads/main"
 tn "nor by a bare full ref" g dev "git push origin refs/heads/main"
 tn "dev may not merge through GraphQL" g dev "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\", expectedHeadOid: \"0123abc\"}) { clientMutationId } }'"
-t  "a GraphQL comment that mentions mergePullRequest is fine" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"Document mergePullRequest behaviour\"}) { clientMutationId } }'"
-t  "a GraphQL comment that mentions deleteIssueComment is fine" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"never call deleteIssueComment here\"}) { clientMutationId } }'"
+tn "a GraphQL call whose text names mergePullRequest is refused (accepted limit)" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"Document mergePullRequest behaviour\"}) { clientMutationId } }'"
+tn "a GraphQL call whose text names deleteIssueComment is refused (accepted limit)" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"never call deleteIssueComment here\"}) { clientMutationId } }'"
+tn "a GraphQL comment between the merge mutation and ( does not hide it" g coordinator "gh api graphql -f query='mutation { mergePullRequest # merge the reviewed pull request
+(input: {pullRequestId: \"x\"}) { clientMutationId } }'"
+tn "nor does one between a comment-edit mutation and (" g dev "gh api graphql -f query='mutation { updateIssueComment # update the existing comment
+(input: {id: \"x\", body: \"y\"}) { clientMutationId } }'"
+t  "other GraphQL mutations are fine" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"looks good\"}) { clientMutationId } }'"
 t  "a new comment that discusses --edit-last is fine" g dev "gh pr comment 3 --body 'Please do not use --edit-last'"
 t  "a PR body that mentions a force push is fine" g dev "gh pr create --title x --body 'never git push --force here'"
 t  "a comment that names a token variable is fine" g dev "gh pr comment 3 -b 'set GH_TOKEN= in your shell'"
