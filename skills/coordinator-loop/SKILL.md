@@ -30,8 +30,9 @@ AGENTS.md). They are the owner's decisions: apply them and do not ask about them
 If you have any doubt about a pull request, do not approve it. Doubt includes: it could break
 what is already shipped to users or customers, it departs from the decided architecture or the
 rules, it touches security or credentials, or anything else worth the owner's attention.
-Comment with what you found, send the owner an `on-you` message with the pull request and the
-concern, and approve only after the owner's `decision`.
+Comment with what you found, send your parent an `on-you` message with the pull request and the
+concern (the advisor brings it to the owner), and approve only after the owner's `decision`.
+Never ask the owner directly or wait for input in your terminal: nobody watches it.
 
 Start agents with `agent-ops spawn dev <harness>` and `agent-ops spawn reviewer <harness>`.
 Retire them with `agent-ops retire <id>` when their item is merged.

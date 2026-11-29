@@ -14,7 +14,7 @@ export AGENT_OPS_STATE="$state"
 export PATH="$repo/bin:$PATH"
 unset AGENT_WORKSPACE AGENT_ID AGENT_ROLE AGENT_PARENT XDG_STATE_HOME
 
-trap 'rm -rf "$state" "$fake" "$work"/src-repo.*' EXIT
+trap 'rm -rf "$state" "$fake" "$work"/src-repo.*; rm -f "$work"/*.before "$work"/codex.saved' EXIT
 
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
@@ -75,6 +75,175 @@ eq "no stray agent folders" "4" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
 adv="$(agent-ops spawn advisor sh --parent owner --no-start 2>/dev/null)"
 eq "accepts an explicit --parent owner" "owner" "$(jq -r .parent "$ws/agents/$adv/identity.json" 2>/dev/null)"
 t  "points the agent at the workspace rules" grep -q "$ws/memory/rules" "$ws/agents/$dev1/ws/AGENTS.md"
+t  "tells lanes never to ask the owner directly" grep -q "never ask the owner directly" "$ws/agents/$dev1/ws/AGENTS.md"
+t  "tells lanes to send questions to their parent" grep -q "to your parent \`$coord\`" "$ws/agents/$dev1/ws/AGENTS.md"
+t  "tells the advisor it is the one that talks to the owner" grep -q "only agent that talks to the owner" "$ws/agents/$adv/ws/AGENTS.md"
+tn "no folder trust is recorded unless the owner turns it on" \
+  jq -e --arg d "$ws/agents/$dev1/ws" '.projects[$d]' "$ws/harness/claude/.claude.json"
+tn "nor for Codex" grep -qF "$ws/agents/$dev1/ws" "$ws/harness/codex/config.toml"
+printf '{"theme":"dark","projects":{"/elsewhere":{"hasTrustDialogAccepted":true}}}\n' > "$ws/harness/claude/.claude.json"
+chmod 600 "$ws/harness/claude/.claude.json"
+printf '[tui]\nx = 1\n' > "$ws/harness/codex/config.toml"
+# ao_conf reads the first matching line, so replace the values in place.
+grep -v -E '^(trust_agent_folders|lane_cap)[[:space:]]*=' "$ws/workspace.toml" > "$ws/workspace.toml.new"
+printf 'trust_agent_folders = true\nlane_cap = 5\n' >> "$ws/workspace.toml.new"
+mv "$ws/workspace.toml.new" "$ws/workspace.toml"
+dev3="$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
+eq "with trust on, Claude trusts the new agent's own folder" "true" \
+  "$(jq -r --arg d "$ws/agents/$dev3/ws" '.projects[$d].hasTrustDialogAccepted' "$ws/harness/claude/.claude.json" 2>/dev/null)"
+eq "keeps the other Claude settings" "dark" "$(jq -r .theme "$ws/harness/claude/.claude.json" 2>/dev/null)"
+eq "keeps the other trusted folders" "true" \
+  "$(jq -r '.projects["/elsewhere"].hasTrustDialogAccepted' "$ws/harness/claude/.claude.json" 2>/dev/null)"
+eq "keeps the Claude config file private" "600" "$(stat -c %a "$ws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$ws/harness/claude/.claude.json")"
+t  "with trust on, Codex trusts the new agent's own folder" grep -qxF "[projects.\"$ws/agents/$dev3/ws\"]" "$ws/harness/codex/config.toml"
+eq "as trusted" "trust_level = \"trusted\"" "$(grep -A1 -xF "[projects.\"$ws/agents/$dev3/ws\"]" "$ws/harness/codex/config.toml" | tail -1)"
+t  "keeps the other Codex settings" grep -qx 'x = 1' "$ws/harness/codex/config.toml"
+tn "trusts nothing beyond the agent's own folder" grep -qxF "[projects.\"$ws\"]" "$ws/harness/codex/config.toml"
+agent-ops retire "$dev3" >/dev/null 2>&1
+r3="$ws/agents/reviewer-sh-3/ws"
+printf '[projects."%s"]\ntrust_level = "untrusted"\n' "$r3" > "$ws/harness/codex/config.toml"
+chmod 600 "$ws/harness/codex/config.toml"
+rm -f "$work/codex.before"; cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
+nagents="$(ls "$ws/agents" | wc -l | tr -d ' ')"
+tn "spawn refuses when the Codex config already mentions the new agent's folder" agent-ops spawn reviewer sh --parent "$coord" --no-start
+eq "and registers no agent" "$nagents" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
+t  "leaves the Codex config byte for byte" cmp -s "$work/codex.before" "$ws/harness/codex/config.toml"
+printf '[other]\nnote = """\n[not-a-table]\nkeep me\n"""\ny = 2\n' > "$ws/harness/codex/config.toml"
+rm -f "$work/codex.before"; cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
+rv3="$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
+eq "after the hand edit is removed, the agent is created" "reviewer-sh-3" "$rv3"
+eq "existing Codex content is kept byte for byte, multiline strings included" \
+  "$(cat "$work/codex.before")" "$(head -n "$(wc -l < "$work/codex.before")" "$ws/harness/codex/config.toml")"
+eq "trust is appended as the folder's own table" "[projects.\"$r3\"]|trust_level = \"trusted\"" \
+  "$(tail -n 2 "$ws/harness/codex/config.toml" | paste -sd '|' -)"
+eq "keeps the Codex config file private" "600" "$(stat -c %a "$ws/harness/codex/config.toml" 2>/dev/null || stat -f %Lp "$ws/harness/codex/config.toml")"
+printf '{"projects":[]}\n' > "$ws/harness/claude/.claude.json"
+rm -f "$work/claude.before"; cp -p "$ws/harness/claude/.claude.json" "$work/claude.before"
+nagents="$(ls "$ws/agents" | wc -l | tr -d ' ')"
+tn "spawn refuses when the Claude config has a shape the trust update cannot apply to" agent-ops spawn reviewer sh --parent "$coord" --no-start
+eq "and registers no agent there either" "$nagents" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
+t  "leaves that Claude config byte for byte" cmp -s "$work/claude.before" "$ws/harness/claude/.claude.json"
+printf '{}\n' > "$ws/harness/claude/.claude.json"
+eq "after repair the next id is used" "reviewer-sh-4" "$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
+agent-ops retire "$rv3" >/dev/null 2>&1; agent-ops retire reviewer-sh-4 >/dev/null 2>&1
+
+echo "advisor-first workspace"
+agent-ops workspace-add topo >/dev/null 2>&1
+tws="$state/topo"
+printf 'harness_sh = "sleep 300"\n' >> "$tws/workspace.toml"
+tadv="$(AGENT_WORKSPACE=topo agent-ops spawn advisor sh --parent owner --no-start 2>/dev/null)"
+grep -v '^trust_agent_folders' "$tws/workspace.toml" > "$tws/workspace.toml.new"
+printf 'trust_agent_folders = true\n' >> "$tws/workspace.toml.new"; mv "$tws/workspace.toml.new" "$tws/workspace.toml"
+mkdir -p "$tws/harness/claude"; printf '{"broken": ' > "$tws/harness/claude/.claude.json"; chmod 600 "$tws/harness/claude/.claude.json"
+rm -f "$work/claude.before"; cp -p "$tws/harness/claude/.claude.json" "$work/claude.before"
+tn "spawn refuses when the Claude config cannot be read" env AGENT_ID="$tadv" AGENT_WORKSPACE=topo agent-ops spawn coordinator sh --no-start
+eq "and registers no agent" "1" "$(ls "$tws/agents" | wc -l | tr -d ' ')"
+t  "leaves the Claude config byte for byte" cmp -s "$work/claude.before" "$tws/harness/claude/.claude.json"
+eq "and keeps its mode" "600" "$(stat -c %a "$tws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$tws/harness/claude/.claude.json")"
+printf '{}\n' > "$tws/harness/claude/.claude.json"
+tco="$(AGENT_ID="$tadv" AGENT_WORKSPACE=topo agent-ops spawn coordinator sh --no-start 2>/dev/null)"
+eq "after repair the coordinator can be created" "coordinator-sh-1" "$tco"
+printf '{"broken": ' > "$tws/harness/claude/.claude.json"
+tn "a lane spawn also refuses on a broken Claude config" env AGENT_ID="$tco" AGENT_WORKSPACE=topo agent-ops spawn dev sh --no-start
+eq "without using a lane" "2" "$(ls "$tws/agents" | wc -l | tr -d ' ')"
+printf '{}\n' > "$tws/harness/claude/.claude.json"
+eq "after repair the lane gets the first id" "dev-sh-1" "$(AGENT_ID="$tco" AGENT_WORKSPACE=topo agent-ops spawn dev sh --no-start 2>/dev/null)"
+eq "a coordinator spawned by the advisor has the advisor as parent" "$tadv" "$(jq -r .parent "$tws/agents/$tco/identity.json" 2>/dev/null)"
+t  "the coordinator may message the advisor" env AGENT_ID="$tco" AGENT_WORKSPACE=topo lane-send "$tadv" question --no-nudge --body "q"
+tn "the coordinator may not message the owner" env AGENT_ID="$tco" AGENT_WORKSPACE=topo lane-send owner question --no-nudge --body "q"
+t  "its instructions send owner-bound work to the advisor" grep -q "to your parent \`$tadv\`" "$tws/agents/$tco/ws/AGENTS.md"
+t  "an agent whose parent is the owner is told to message the owner" grep -q "lane-send owner" "$ws/agents/$coord/ws/AGENTS.md"
+tn "and is not told that only the advisor talks to the owner" grep -q "Only the advisor talks to the owner" "$ws/agents/$coord/ws/AGENTS.md"
+t  "the quick start creates the advisor first" grep -q "agent-ops spawn advisor claude --parent owner" "$repo/README.md"
+tn "and does not create the coordinator from the owner" grep -qE "^ +agent-ops spawn coordinator claude" "$repo/README.md"
+
+echo "parallel spawns with folder trust"
+agent-ops workspace-add conc >/dev/null 2>&1
+cws="$state/conc"
+grep -v -E '^(trust_agent_folders|lane_cap)[[:space:]]*=' "$cws/workspace.toml" > "$cws/workspace.toml.new"
+printf 'harness_sh = "sleep 300"\ntrust_agent_folders = true\nlane_cap = 20\n' >> "$cws/workspace.toml.new"
+mv "$cws/workspace.toml.new" "$cws/workspace.toml"
+cco="$(AGENT_WORKSPACE=conc agent-ops spawn coordinator sh --no-start 2>/dev/null)"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  (AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start > "$work/conc.$i" 2>/dev/null) &
+done
+wait
+made="$(cat "$work"/conc.* | grep -c '^reviewer-sh-' || true)"
+registered="$(find "$cws/agents" -mindepth 1 -maxdepth 1 -name 'reviewer-sh-*' | wc -l | tr -d ' ')"
+eq "every parallel spawn that reported success is registered, and nothing else" "$made" "$registered"
+eq "all ten parallel spawns succeed" "10" "$made"
+eq "Claude trusts every registered agent's folder" "$((registered + 1))" \
+  "$(jq '[.projects | to_entries[] | select(.value.hasTrustDialogAccepted == true)] | length' "$cws/harness/claude/.claude.json" 2>/dev/null)"
+eq "Codex has exactly one table per registered agent" "$((registered + 1))" "$(grep -c '^\[projects\.' "$cws/harness/codex/config.toml")"
+missing=0
+for d in "$cws"/agents/*/; do
+  f="${d%/}/ws"
+  [ "$(jq -r --arg d "$f" '.projects[$d].hasTrustDialogAccepted' "$cws/harness/claude/.claude.json")" = "true" ] || missing=$((missing + 1))
+  [ "$(grep -cxF "[projects.\"$f\"]" "$cws/harness/codex/config.toml")" = "1" ] || missing=$((missing + 1))
+done
+eq "no agent's trust entry was lost or duplicated" "0" "$missing"
+t  "no temporary config files are left behind" sh -c "! ls '$cws/harness/claude' '$cws/harness/codex' | grep -q '\.tmp'"
+rm -f "$work"/conc.*
+# All or nothing: a failure in the second write restores the first.
+printf '{"keep":1}\n' > "$cws/harness/claude/.claude.json"; chmod 600 "$cws/harness/claude/.claude.json"
+rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+mv "$cws/harness/codex/config.toml" "$work/codex.saved"; mkdir "$cws/harness/codex/config.toml"
+nagents="$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+tn "spawn fails when the Codex write fails" env AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start
+eq "and registers no agent" "$nagents" "$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+t  "the Claude config is restored byte for byte" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
+eq "with its mode" "600" "$(stat -c %a "$cws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$cws/harness/claude/.claude.json")"
+t  "no backup or temporary files are left" sh -c "! ls -a '$cws/harness/claude' | grep -qE '\.(tmp|bak)'"
+t  "and the trust lock is released" test ! -e "$cws/.trust.lock"
+rmdir "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
+# Interrupted mid-write: the Codex append waits on a named pipe, so the spawn is
+# paused right after the Claude write; then it gets SIGTERM.
+mv "$cws/harness/codex/config.toml" "$work/codex.saved"; mkfifo "$cws/harness/codex/config.toml"
+printf '{"keep":2}\n' > "$cws/harness/claude/.claude.json"; chmod 600 "$cws/harness/claude/.claude.json"
+rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+nagents="$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+(AGENT_ID="$cco" AGENT_WORKSPACE=conc exec agent-ops spawn reviewer sh --no-start >/dev/null 2>&1) &
+sp=$!
+n=0
+while cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+t  "the spawn is paused after the Claude write" sh -c "! cmp -s '$work/claude.before' '$cws/harness/claude/.claude.json'"
+kill -TERM "$sp" 2>/dev/null
+wait "$sp" 2>/dev/null
+(exec 9<>"$cws/harness/codex/config.toml"; sleep 1) &   # read-write open never blocks; frees a paused writer
+wait
+rm -f "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
+eq "an interrupted spawn registers no agent" "$nagents" "$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+t  "the Claude config is restored byte for byte" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
+eq "with its mode" "600" "$(stat -c %a "$cws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$cws/harness/claude/.claude.json")"
+t  "no backup or temporary files are left after the interruption" sh -c "! ls -a '$cws/harness/claude' '$cws/harness/codex' | grep -qE '\.(tmp|bak)'"
+t  "and the trust lock is released" test ! -e "$cws/.trust.lock"
+# The exit path must finish even when a backup is already gone.
+mv "$cws/harness/codex/config.toml" "$work/codex.saved"; mkfifo "$cws/harness/codex/config.toml"
+printf '{"keep":3}\n' > "$cws/harness/claude/.claude.json"; chmod 600 "$cws/harness/claude/.claude.json"
+rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+nagents="$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+(AGENT_ID="$cco" AGENT_WORKSPACE=conc exec agent-ops spawn reviewer sh --no-start >/dev/null 2>&1) &
+sp=$!
+n=0
+while cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+rm -f "$cws/harness/claude/.claude.json.bak.$sp"
+kill -TERM "$sp" 2>/dev/null
+wait "$sp" 2>/dev/null
+(exec 9<>"$cws/harness/codex/config.toml"; sleep 1) &
+wait
+rm -f "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
+eq "with a backup already gone, the interrupted spawn still frees its id" "$nagents" "$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+t  "and still releases the trust lock" test ! -e "$cws/.trust.lock"
+t  "and leaves no backup or temporary files" sh -c "! ls -a '$cws/harness/claude' '$cws/harness/codex' | grep -qE '\.(tmp|bak)'"
+printf '{}\n' > "$cws/harness/claude/.claude.json"
+if [ "$(id -u)" != "0" ]; then
+  chmod 400 "$cws/harness/codex/config.toml"; rm -f "$work/codex.before"; cp -p "$cws/harness/codex/config.toml" "$work/codex.before"
+  rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+  tn "spawn refuses when a config file is read-only" env AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start
+  t  "leaving the read-only file untouched" cmp -s "$work/codex.before" "$cws/harness/codex/config.toml"
+  t  "and the Claude config too" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
+  chmod 600 "$cws/harness/codex/config.toml"
+fi
 
 echo "messaging"
 m1="$(echo "do the first thing" | AGENT_ID="$coord" lane-send "$dev1" item --item T-1 - 2>/dev/null)"
@@ -406,6 +575,15 @@ if command -v tmux >/dev/null 2>&1; then
   eq "the owner's tokens do not come along" "" "$(printf '%s\n' "$envs" | grep -E '^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=' || true)"
   t  "git is pointed at the agent's config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GIT_CONFIG_GLOBAL=.*/agents/$live/gitconfig\$'" _ "$envs"
   t  "gh is pointed at the workspace config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GH_CONFIG_DIR=$ws/harness/gh\$'" _ "$envs"
+  w1="$(AGENT_ID="$coord" lane-send "$live" note --body "first" 2>/dev/null)"
+  sleep 1
+  eq "a message wakes the agent by default" "1" \
+    "$(tmux -L ao-demo capture-pane -p -t "=$live:" | grep -c 'Run: lane-wait')"
+  w2="$(AGENT_ID="$coord" lane-send "$live" note --no-nudge --body "second" 2>/dev/null)"
+  sleep 1
+  eq "--no-nudge sends without waking it" "1" \
+    "$(tmux -L ao-demo capture-pane -p -t "=$live:" | grep -c 'Run: lane-wait')"
+  for w in "$w1" "$w2"; do AGENT_ID="$live" lane-wait --once >/dev/null 2>&1; AGENT_ID="$live" lane-ack "$w" >/dev/null 2>&1; done
   t  "doctor passes" agent-ops doctor
   t  "retire stops the session" agent-ops retire "$live"
   tn "the session is gone" tmux -L ao-demo has-session -t "=$live"

@@ -7,13 +7,14 @@
 . "$AO_HOME/lib/common.sh"
 ao_need jq
 
-to=""; type=""; item=""; reply=""; nudge=0; src=""; body=""
+to=""; type=""; item=""; reply=""; nudge=1; src=""; body=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --item)     item="${2:?--item needs a value}"; shift 2 ;;
     --reply-to) reply="${2:?--reply-to needs a message id}"; shift 2 ;;
     --body)     body="${2:?--body needs text}"; shift 2 ;;
     --nudge)    nudge=1; shift ;;
+    --no-nudge) nudge=0; shift ;;
     -)          src="-"; shift ;;
     -*)         ao_die "unknown option: $1" ;;
     *)
@@ -26,7 +27,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-usage="usage: lane-send <to> <type> [--item <id>] [--reply-to <msg>] [--nudge] [--body <text> | <file> | -]"
+usage="usage: lane-send <to> <type> [--item <id>] [--reply-to <msg>] [--no-nudge] [--body <text> | <file> | -]"
 if [ -z "$to" ] || [ -z "$type" ]; then ao_die "$usage"; fi
 if ! ao_in_list "$type" "$AO_MSG_TYPES"; then
   ao_die "unknown message type: $type   (types: $AO_MSG_TYPES)"
@@ -86,7 +87,8 @@ jq -nc --arg id "$id" --arg from "$from" --arg to "$to" --arg type "$type" \
   '{at:$at, id:$id, from:$from, to:$to, type:$type, item:$item, reply_to:$reply}' \
   >> "$ws/log/messages.jsonl"
 
-# A nudge only wakes an idle agent. It never carries the message.
+# Wake the agent: one fixed line typed into its terminal, so an idle harness
+# checks its inbox. It never carries the message. --no-nudge skips it.
 if [ "$nudge" -eq 1 ] && [ "$to" != "owner" ] && ao_tmux_alive "$to"; then
   ao_tmux send-keys -t "=$to:" "You have a new message. Run: lane-wait --once" Enter 2>/dev/null || true
 fi

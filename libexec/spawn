@@ -70,6 +70,75 @@ while :; do
   if [ "$n" -gt 9999 ]; then ao_die "could not mint an agent id"; fi
 done
 
+# Folder trust: Claude and Codex ask once per folder whether to trust it, in a
+# terminal nobody watches. With trust_agent_folders = true, record trust for
+# this agent's own folder now, while the claimed id is still an empty folder.
+# One workspace lock covers the checks and both writes, so parallel spawns
+# never lose each other's entries; any refusal frees the id and leaves nothing.
+trust="$(ao_conf trust_agent_folders false)"
+if [ "$trust" = "true" ]; then
+  trust_jq='.projects = (.projects // {}) | .projects[$d] = ((.projects[$d] // {}) + {hasTrustDialogAccepted: true})'
+  cj="$ws/harness/claude/.claude.json"
+  ct="$ws/harness/codex/config.toml"
+  folder="$ws/agents/$id/ws"
+  claimed="$ws/agents/$id"
+  trust_lock="$ws/.trust.lock"
+  have_lock=0; in_write=0
+  had_cj=0; had_ct=0; made_cj=0; made_ct=0
+  # Undo a write in progress. Deletes only files this spawn created itself, and
+  # never stops part-way, so the id and the lock are always freed afterwards.
+  trust_restore() {
+    rm -f "$cj.tmp.$$" 2>/dev/null || true
+    if [ "$had_cj" = 1 ] && [ -f "$cj.bak.$$" ]; then mv -f "$cj.bak.$$" "$cj" 2>/dev/null || true
+    elif [ "$had_cj" = 0 ] && [ "$made_cj" = 1 ]; then rm -f "$cj" 2>/dev/null || true; fi
+    if [ "$had_ct" = 1 ] && [ -f "$ct.bak.$$" ]; then mv -f "$ct.bak.$$" "$ct" 2>/dev/null || true
+    elif [ "$had_ct" = 0 ] && [ "$made_ct" = 1 ]; then rm -f "$ct" 2>/dev/null || true; fi
+    rm -f "$cj.bak.$$" "$ct.bak.$$" 2>/dev/null || true
+  }
+  # Any exit, including SIGTERM or Ctrl-C, undoes a write in progress, frees the
+  # claimed id and releases the lock (only if this process holds it).
+  trap 'if [ "$in_write" = 1 ]; then trust_restore; fi; rmdir "$claimed" 2>/dev/null; if [ "$have_lock" = 1 ]; then ao_unlock "$trust_lock"; fi' EXIT
+  ao_lock "$trust_lock" 300
+  have_lock=1
+  mkdir -p "$ws/harness/claude" "$ws/harness/codex"
+  if [ -s "$cj" ] && ! jq --arg d "$folder" "$trust_jq" "$cj" >/dev/null 2>&1; then
+    ao_die "cannot record folder trust in $cj (not valid JSON, or projects is not an object); fix it and spawn again"
+  fi
+  # The folder is new (ids are never reused), so only a hand edit can mention it.
+  # The Codex config is only ever appended to, never edited in place.
+  if [ -f "$ct" ] && grep -qF "$folder" "$ct"; then
+    ao_die "$ct already mentions $folder; remove that entry and spawn again"
+  fi
+  for f in "$cj" "$ct"; do
+    if [ -e "$f" ] && [ ! -w "$f" ]; then ao_die "$f is not writable; make it writable and spawn again"; fi
+  done
+  # All or nothing: back up both files; if any write fails, restore both.
+  in_write=1
+  if [ -f "$cj" ]; then cp -p "$cj" "$cj.bak.$$" || ao_die "could not back up $cj"; had_cj=1; fi
+  if [ -f "$ct" ]; then cp -p "$ct" "$ct.bak.$$" || ao_die "could not back up $ct"; had_ct=1; fi
+  if [ ! -e "$cj" ]; then made_cj=1; fi
+  if [ ! -e "$ct" ]; then made_ct=1; fi
+  key="$(printf '%s' "$folder" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  if ! {
+    if [ "$made_cj" = 1 ]; then (umask 077; printf '{}\n' > "$cj"); fi &&
+    cp -p "$cj" "$cj.tmp.$$" &&
+    jq --arg d "$folder" "$trust_jq" "$cj" > "$cj.tmp.$$" &&
+    mv "$cj.tmp.$$" "$cj" &&
+    (umask 077; printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$key" >> "$ct")
+  } 2>/dev/null; then
+    ao_die "could not record folder trust in $cj and $ct; both are unchanged"
+  fi
+  # Commit: both writes succeeded. Ignore Ctrl-C and SIGTERM for these few
+  # steps, so an interruption either rolls everything back (before this point)
+  # or the spawn completes (from here on), never something in between.
+  trap '' INT TERM HUP
+  in_write=0
+  rm -f "$cj.bak.$$" "$ct.bak.$$"
+  ao_unlock "$trust_lock"
+  have_lock=0
+  trap - EXIT INT TERM HUP
+fi
+
 dir="$ws/agents/$id"
 mkdir -p "$dir/inbox/tmp" "$dir/inbox/new" "$dir/inbox/cur" "$dir/inbox/done" \
   "$dir/queue" "$dir/log" "$dir/ws"
@@ -119,8 +188,23 @@ git config -f "$gc" --add "url.https://github.com/.insteadOf" "ssh://git@github.
   printf -- '- `lane-ack <msg-id>` marks a message handled.\n'
   printf -- '- `lane-send <to> <type> --body "<text>"` sends a message (or give a file, or `-` to read stdin). You can only message your parent and your children.\n'
   printf -- '- Message types: %s\n' "$AO_MSG_TYPES"
+  printf -- '- When a line in your terminal says you have a new message, run `lane-wait --once`.\n'
+  printf '\n# Talking to the owner\n\n'
+  if [ "$role" = "advisor" ]; then
+    printf 'You are the only agent that talks to the owner. Bring them what your children send up\n'
+    printf '(`question`, `blocked`, `on-you`), and pass their answers down in their own words.\n'
+  elif [ "$parent" = "owner" ]; then
+    printf 'You never wait for someone to type in your terminal: nobody watches it. Questions, blockers\n'
+    printf 'and anything that needs the owner go to the owner with `lane-send owner` (`question`, `blocked`\n'
+    printf 'or `on-you`), and their answers arrive as messages.\n'
+  else
+    printf 'You never ask the owner directly, and you never wait for someone to type in your terminal:\n'
+    printf 'nobody watches it. Questions, blockers and anything that needs the owner go to your parent `%s`\n' "$parent"
+    printf 'with lane-send (`question`, `blocked` or `on-you`). Only the advisor talks to the owner.\n'
+  fi
 } > "$dir/ws/AGENTS.md"
 cp "$dir/ws/AGENTS.md" "$dir/ws/CLAUDE.md"
+
 
 if [ "$start" -eq 1 ]; then
   ao_need tmux

@@ -37,12 +37,14 @@ agents use GitHub. Developed for macOS and Linux.
 
     agent-ops login                       # once per workspace, GitHub App device flow
     agent-ops link                        # skills and the guard hook into the workspace's harnesses
-    agent-ops spawn coordinator claude    # starts in tmux, prints the agent id
+    agent-ops spawn advisor claude --parent owner   # your conversation partner
     agent-ops status
-    tmux -L ao-acme attach -t coordinator-claude-1
+    tmux -L ao-acme attach -t advisor-claude-1      # or in your own terminal: agent-ops run advisor-claude-1
 
-The coordinator then starts its own agents with `agent-ops spawn dev codex` and
-`agent-ops spawn reviewer claude`.
+You talk only to the advisor. It starts the coordinator
+(`agent-ops spawn coordinator claude`), and the coordinator starts the lanes
+(`agent-ops spawn dev codex`, `agent-ops spawn reviewer claude`). Questions travel
+up through each agent's parent, so everything that needs you reaches the advisor.
 
 ## Commands
 
@@ -162,8 +164,27 @@ limits are the app's permissions and your repository ruleset.
   For that, run each workspace as a separate OS user or in a container.
 - `lane-wait` polls every two seconds. That is deliberate: a lost wake-up costs
   seconds and never a message.
-- An idle interactive harness does not notice new mail. Use `lane-send --nudge`
-  to type a content-free reminder into its tmux pane.
+- An idle interactive harness does not notice new mail, so `lane-send` types one
+  content-free line into the recipient's tmux pane telling it to run
+  `lane-wait --once`. `--no-nudge` skips it. Messages to the owner never nudge.
+- Agents never ask the owner directly. Questions, blockers and `on-you` items go
+  to the agent's parent; only the advisor talks to the owner.
+
+## Folder trust
+
+Claude Code and Codex ask once per folder whether to trust it, and that prompt
+appears in an agent's terminal, which nobody watches. Set
+`trust_agent_folders = true` in `workspace.toml` to grant it up front: `spawn`
+then records trust for each new agent's own folder (`agents/<id>/ws`) in the
+workspace's Claude (`.claude.json`) and Codex (`config.toml`) config, keeping
+everything else in those files. It is off by default; turning it on is the
+owner's decision.
+
+The two writes are all or nothing. They run under a workspace lock with both
+files backed up, and any failure or interruption (an error, Ctrl-C, SIGTERM)
+restores both and leaves no agent behind. Known limit: `kill -9` or a power loss
+in the middle of the write can leave `.claude.json.bak.<pid>` or
+`config.toml.bak.<pid>` next to the configs; restore them by hand.
 
 ## Not included yet
 
