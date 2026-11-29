@@ -14,7 +14,7 @@ export AGENT_OPS_STATE="$state"
 export PATH="$repo/bin:$PATH"
 unset AGENT_WORKSPACE AGENT_ID AGENT_ROLE AGENT_PARENT XDG_STATE_HOME
 
-trap 'rm -rf "$state" "$fake" "$work"/src-repo.*' EXIT
+trap 'rm -rf "$state" "$fake" "$work"/src-repo.*; rm -f "$work"/*.before "$work"/codex.saved' EXIT
 
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
@@ -103,13 +103,13 @@ agent-ops retire "$dev3" >/dev/null 2>&1
 r3="$ws/agents/reviewer-sh-3/ws"
 printf '[projects."%s"]\ntrust_level = "untrusted"\n' "$r3" > "$ws/harness/codex/config.toml"
 chmod 600 "$ws/harness/codex/config.toml"
-cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
+rm -f "$work/codex.before"; cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
 nagents="$(ls "$ws/agents" | wc -l | tr -d ' ')"
 tn "spawn refuses when the Codex config already mentions the new agent's folder" agent-ops spawn reviewer sh --parent "$coord" --no-start
 eq "and registers no agent" "$nagents" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
 t  "leaves the Codex config byte for byte" cmp -s "$work/codex.before" "$ws/harness/codex/config.toml"
 printf '[other]\nnote = """\n[not-a-table]\nkeep me\n"""\ny = 2\n' > "$ws/harness/codex/config.toml"
-cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
+rm -f "$work/codex.before"; cp -p "$ws/harness/codex/config.toml" "$work/codex.before"
 rv3="$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
 eq "after the hand edit is removed, the agent is created" "reviewer-sh-3" "$rv3"
 eq "existing Codex content is kept byte for byte, multiline strings included" \
@@ -118,7 +118,7 @@ eq "trust is appended as the folder's own table" "[projects.\"$r3\"]|trust_level
   "$(tail -n 2 "$ws/harness/codex/config.toml" | paste -sd '|' -)"
 eq "keeps the Codex config file private" "600" "$(stat -c %a "$ws/harness/codex/config.toml" 2>/dev/null || stat -f %Lp "$ws/harness/codex/config.toml")"
 printf '{"projects":[]}\n' > "$ws/harness/claude/.claude.json"
-cp -p "$ws/harness/claude/.claude.json" "$work/claude.before"
+rm -f "$work/claude.before"; cp -p "$ws/harness/claude/.claude.json" "$work/claude.before"
 nagents="$(ls "$ws/agents" | wc -l | tr -d ' ')"
 tn "spawn refuses when the Claude config has a shape the trust update cannot apply to" agent-ops spawn reviewer sh --parent "$coord" --no-start
 eq "and registers no agent there either" "$nagents" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
@@ -135,7 +135,7 @@ tadv="$(AGENT_WORKSPACE=topo agent-ops spawn advisor sh --parent owner --no-star
 grep -v '^trust_agent_folders' "$tws/workspace.toml" > "$tws/workspace.toml.new"
 printf 'trust_agent_folders = true\n' >> "$tws/workspace.toml.new"; mv "$tws/workspace.toml.new" "$tws/workspace.toml"
 mkdir -p "$tws/harness/claude"; printf '{"broken": ' > "$tws/harness/claude/.claude.json"; chmod 600 "$tws/harness/claude/.claude.json"
-cp -p "$tws/harness/claude/.claude.json" "$work/claude.before"
+rm -f "$work/claude.before"; cp -p "$tws/harness/claude/.claude.json" "$work/claude.before"
 tn "spawn refuses when the Claude config cannot be read" env AGENT_ID="$tadv" AGENT_WORKSPACE=topo agent-ops spawn coordinator sh --no-start
 eq "and registers no agent" "1" "$(ls "$tws/agents" | wc -l | tr -d ' ')"
 t  "leaves the Claude config byte for byte" cmp -s "$work/claude.before" "$tws/harness/claude/.claude.json"
@@ -186,7 +186,7 @@ t  "no temporary config files are left behind" sh -c "! ls '$cws/harness/claude'
 rm -f "$work"/conc.*
 # All or nothing: a failure in the second write restores the first.
 printf '{"keep":1}\n' > "$cws/harness/claude/.claude.json"; chmod 600 "$cws/harness/claude/.claude.json"
-cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
 mv "$cws/harness/codex/config.toml" "$work/codex.saved"; mkdir "$cws/harness/codex/config.toml"
 nagents="$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
 tn "spawn fails when the Codex write fails" env AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start
@@ -197,7 +197,7 @@ t  "no backup or temporary files are left" sh -c "! ls -a '$cws/harness/claude' 
 t  "and the trust lock is released" test ! -e "$cws/.trust.lock"
 rmdir "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
 if [ "$(id -u)" != "0" ]; then
-  chmod 400 "$cws/harness/codex/config.toml"; cp -p "$cws/harness/codex/config.toml" "$work/codex.before"
+  chmod 400 "$cws/harness/codex/config.toml"; rm -f "$work/codex.before"; cp -p "$cws/harness/codex/config.toml" "$work/codex.before"
   tn "spawn refuses when a config file is read-only" env AGENT_ID="$cco" AGENT_WORKSPACE=conc agent-ops spawn reviewer sh --no-start
   t  "leaving the read-only file untouched" cmp -s "$work/codex.before" "$cws/harness/codex/config.toml"
   t  "and the Claude config too" cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json"
