@@ -71,12 +71,13 @@ case "$role" in
 esac
 
 # Read the command as shell words: quotes and backslashes are removed, so quoting
-# changes nothing, and unquoted | ; & and newlines become words of their own.
+# changes nothing. Each command goes on its own line: the line breaks at unquoted
+# | ; & and newlines (not at >& or &>), while quoted ones stay argument text.
 #   words: whitespace inside a word becomes \037, so one argument stays one word
 #   flat:  the same with plain spaces, which also exposes commands inside sh -c '...'
 words="$(printf '%s' "$cmd" | awk 'BEGIN { RS = "\001"; US = "\037" }
 {
-  s = $0; n = length(s); out = ""; tok = ""; q = ""
+  s = $0; n = length(s); out = ""; tok = ""; q = ""; mid = 0
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1)
     if (q == "\047") { if (c == "\047") q = ""; else tok = tok (c ~ /[ \t\n]/ ? US : c); continue }
@@ -87,26 +88,28 @@ words="$(printf '%s' "$cmd" | awk 'BEGIN { RS = "\001"; US = "\037" }
     }
     if (c == "\\" && i < n) { i++; c = substr(s, i, 1); if (c != "\n") tok = tok (c ~ /[ \t]/ ? US : c); continue }
     if (c == "\047" || c == "\"") { q = c; continue }
+    if (c == "&" && (substr(s, i - 1, 1) == ">" || substr(s, i + 1, 1) == ">")) { tok = tok c; continue }
     if (c ~ /[ \t\n|;&]/) {
-      if (tok != "") { out = out " " tok; tok = "" }
-      if (c == "\n") c = ";"
-      if (c != " " && c != "\t") out = out " " c
+      if (tok != "") { out = out (mid ? " " : "") tok; tok = ""; mid = 1 }
+      if (c !~ /[ \t]/) { out = out "\n"; mid = 0 }
       continue
     }
     tok = tok c
   }
-  if (tok != "") out = out " " tok
-  printf "%s", substr(out, 2)
+  if (tok != "") out = out (mid ? " " : "") tok
+  printf "%s", out
 }')"
-flat="$(printf '%s' "$words" | tr '\037' ' ')"
+flat="${words//$'\037'/ }"
 
 # Policy lines, one rule each:
 #   <extended regex> ## <reason>                     block when the command matches
 #   <extended regex> !! <extended regex> ## <reason>  block when the first matches and the second does not
-# The first regex is matched against the flat command; the "only with" regex
-# against whole words, so text inside a quoted argument cannot satisfy it.
+# Each command on the line is checked on its own. The first regex is matched
+# against the flat command; the "only with" regex against the words of that
+# same command, so neither text inside a quoted argument nor another command
+# on the line can satisfy it.
 check_file() {
-  local f="$1" line rule re need reason
+  local f="$1" line rule re need reason n
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
@@ -116,11 +119,13 @@ check_file() {
     case "$rule" in
       *' !! '*) re="${rule%% !! *}"; need="${rule#* !! }" ;;
     esac
-    if printf '%s' "$flat" | grep -Eq -- "$re"; then
-      if [ -z "$need" ] || ! printf '%s' "$words" | grep -Eq -- "$need"; then
-        block "$reason"
-      fi
+    if [ -z "$need" ]; then
+      if printf '%s\n' "$flat" | grep -Eq -- "$re"; then block "$reason"; fi
+      continue
     fi
+    for n in $(printf '%s\n' "$flat" | grep -En -- "$re" | cut -d: -f1); do
+      if ! printf '%s\n' "$words" | sed -n "${n}p" | grep -Eq -- "$need"; then block "$reason"; fi
+    done
   done < "$f"
 }
 
