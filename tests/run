@@ -190,6 +190,8 @@ tn "a combined short flag with f is a force push" g dev "git push -uf origin age
 tn "so is f first" g dev "git push -fu origin agent/me/dev-sh-1/T-1"
 t  "other combined short flags are fine" g dev "git push -uq origin agent/me/dev-sh-1/T-1"
 tn "a combined short flag before -X is seen" g dev "gh api -iXPATCH repos/o/r/issues/comments/123"
+mkdir -p "$work/brokenawk"; printf '#!/bin/sh\nexit 1\n' > "$work/brokenawk/awk"; chmod +x "$work/brokenawk/awk"
+tn "if the command cannot be read, the guard blocks" env PATH="$work/brokenawk:$PATH" AGENT_ROLE=dev agent-ops guard --command "git status"
 tn "overriding a token inside \$( ) is seen" g dev "echo \$(GH_TOKEN=x gh api user)"
 tn "a merge wrapped in sh -c is still seen" g dev "sh -c 'gh pr merge 3 --squash'"
 tn "nobody may read SSH keys" g dev "cat ~/.ssh/id_ed25519"
