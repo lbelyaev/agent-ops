@@ -149,7 +149,6 @@ limits are the app's permissions and your repository ruleset.
 - An installer step that links skills and hooks into a workspace.
 - Artifact publishing, container or separate-user isolation, and running the
   coordinator on another machine.
-- A licence. Choose one before publishing.
 
 ## Tests
 
@@ -157,3 +156,7 @@ limits are the app's permissions and your repository ruleset.
 
 No network and no real harness is needed. Agents are `sleep`, and a fake `curl`
 stands in for GitHub.
+
+## Licence
+
+MIT. See `LICENSE`.
