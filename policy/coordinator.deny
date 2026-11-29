@@ -1,4 +1,7 @@
 # Coordinator. It routes work and gives formal reviews; it does not write features.
 # The rules in all.deny already apply. Add workspace-specific rules in
 # <workspace>/policy/coordinator.deny.
-git[[:space:]]+push[^|;&]*[[:space:]:](main|master)([[:space:]]|$) ## nothing is pushed straight to the default branch
+^git[[:space:]]+push.*[[:space:]:](refs/heads/)?(main|master)([[:space:]]|$) ## nothing is pushed straight to the default branch
+^gh[[:space:]]+pr[[:space:]]+merge !! (^|[[:space:]])--match-head-commit(=|[[:space:]]+)[0-9a-f]{7,40}([[:space:]]|$) ## a merge must pin the reviewed head with --match-head-commit <sha>
+^gh[[:space:]]+pr[[:space:]]+merge.*[[:space:]](-b|--body|-F|--body-file|-t|--subject|-A|--author-email)[[:space:]=]+--match-head-commit ## the pin must be the --match-head-commit option, not text in the merge message
+^gh[[:space:]]+api.*[[:space:]]/?repos/[^[:space:]]*/pulls/[0-9]+/merge([^[:alnum:]]|$) !! [[:space:]](-f|-F|--field|--raw-field)([[:space:]]+|=)?sha=[0-9a-f]{7,40}([[:space:]]|$) ## an API merge must pin the reviewed head with -f sha=<sha>

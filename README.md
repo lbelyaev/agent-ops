@@ -36,6 +36,7 @@ agents use GitHub. Developed for macOS and Linux.
     $EDITOR ~/.local/state/agent-ops/acme/workspace.toml   # person, git_email, client id
 
     agent-ops login                       # once per workspace, GitHub App device flow
+    agent-ops link                        # skills and the guard hook into the workspace's harnesses
     agent-ops spawn coordinator claude    # starts in tmux, prints the agent id
     agent-ops status
     tmux -L ao-acme attach -t coordinator-claude-1
@@ -48,7 +49,8 @@ The coordinator then starts its own agents with `agent-ops spawn dev codex` and
 | Command | What it does |
 |---|---|
 | `agent-ops workspace-add <name>` | Create a workspace state root |
-| `agent-ops spawn <role> <harness>` | Create an agent and start it in tmux (`--no-start` to only create it) |
+| `agent-ops spawn <role> <harness>` | Create an agent and start it in tmux (`--parent <id\|owner>`, `--no-start` to only create it) |
+| `agent-ops link` | Link the skills and install the guard hook into the workspace's Claude and Codex folders. Safe to re-run |
 | `agent-ops attach <agent> <repo>` | Give an agent a git worktree of a repository |
 | `agent-ops retire <agent>` | Stop an agent, remove its worktrees, archive its state |
 | `agent-ops status` | Agents, liveness and inbox counts |
@@ -119,15 +121,36 @@ Keychain, or in owner-only files where there is no Keychain.
 
 `agent-ops guard` is a PreToolUse hook. It reads the shell command a harness is
 about to run and checks it against `policy/all.deny` plus the file for the
-agent's role. Rules are one per line: `<extended regex> ## <reason>`.
+agent's role. Rules are one per line, in one of two forms:
+
+    <extended regex> ## <reason>                       block when the command matches
+    <extended regex> !! <extended regex> ## <reason>   block when the first matches and the second does not
+
+Rules see each command the way the shell runs it: quotes are removed, each
+command in a pipeline or list is checked on its own, text inside an argument
+(a message, a body, a heredoc) never looks like a command, scripts run with
+`sh -c`, `eval` or `$( )` are checked too, and prefixes such as `env` or `sudo`
+and git/gh options before the subcommand are dropped. Anchor command rules
+with `^`.
+
+The second form expresses "only with": for example, the coordinator may merge
+only when the command pins the reviewed head with `--match-head-commit <sha>`
+(or `-f sha=<sha>` on the REST merge call). GraphQL merge mutations are refused
+for every role, since a pin in GraphQL text cannot be told apart from a comment.
+Nobody edits or deletes comments, and nobody force pushes (`--force`, `-f`, or a
+`+` refspec); use `--force-with-lease` on your own branch.
 
 - `guard_mode = "warn"` logs what would be blocked to `log/guard.jsonl`. Start here.
 - `guard_mode = "enforce"` blocks with exit code 2.
 - No role or no workspace always blocks.
 
-`hooks/claude-settings.example.json` shows the hook entry for Claude Code. Put
-it in the workspace's `harness/claude/settings.json`. Codex needs the equivalent
-entry in its own hook configuration.
+`agent-ops link` installs the hook for both harnesses: `harness/claude/settings.json`
+(on shell commands) and `harness/codex/hooks.json`. It keeps whatever else those
+files contain. `hooks/claude-settings.example.json` shows the Claude entry.
+
+Codex runs a new or changed hook only after you approve it once. After `link`,
+start `codex` with `CODEX_HOME=<workspace>/harness/codex` and accept the hook
+before you spawn Codex agents; until then a Codex agent runs without the guard.
 
 The guard matches text. It catches mistakes, not a determined bypass. The real
 limits are the app's permissions and your repository ruleset.
@@ -146,7 +169,9 @@ limits are the app's permissions and your repository ruleset.
 
 - Tracker adapters (GitHub Issues, Jira) and item records.
 - Watchers for CI and review requests, and their service definitions.
-- An installer step that links skills and hooks into a workspace.
+- A merge queue with a pre-merge hook, for private repositories on plans without
+  GitHub's native queue.
+- Workspace packs (`workspace-add --pack <repo>`) for private rules, policies and skills.
 - Artifact publishing, container or separate-user isolation, and running the
   coordinator on another machine.
 

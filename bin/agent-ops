@@ -27,7 +27,9 @@ workspace
 agents (need AGENT_WORKSPACE)
   spawn <role> <harness>          create an agent and start it in tmux
                                   roles: advisor coordinator dev reviewer
-                                  options: --parent <id>  --no-start
+                                  options: --parent <id|owner>  --no-start
+  link                            link skills and install the guard hook into
+                                  the workspace's claude and codex folders
   attach <agent> <repo-path>      add a git worktree of a repo to an agent
   retire <agent> [--force]        stop an agent and archive its state
   run <agent>                     (internal) start the harness in a clean env

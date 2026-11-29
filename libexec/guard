@@ -70,17 +70,263 @@ case "$role" in
   *) record "blocked" "no role"; echo "agent-ops guard: blocked: AGENT_ROLE is not set" >&2; exit 2 ;;
 esac
 
-# Policy lines:  <extended regex> ## <reason>
+# Rules match the command as the programs receive it, not as text:
+# - Quotes and backslashes are removed, so quoting changes nothing.
+# - One command per line: lines break at unquoted | ; & ( ) and newlines (not
+#   at >& or &>); quoted ones stay inside their argument.
+# - Words are separated by one space. Whitespace inside an argument becomes
+#   \037 (\036 for a newline), so [[:space:]] never matches inside an argument:
+#   text in a message or body cannot look like an option or a command.
+# - A heredoc body is one argument at the end of its command, so it is data,
+#   unless the command is a shell, which runs it.
+# - A script run with sh -c, bash -lc (any shell, any -...c flag), eval or a
+#   heredoc fed to a shell is read as commands of its own, and so is a $( ) or
+#   backtick substitution where the shell runs it: unquoted, in double quotes,
+#   or in a heredoc with an unquoted delimiter. In single quotes it is text.
+#   The tokenizer prints each substitution after the commands, on a line that
+#   starts with \035.
+US=$'\037'; NL=$'\036'; SUB=$'\035'; BAD=$'\034'  # BAD: the tokenizer failed
+tokenize() {
+  printf '%s' "$1" | awk 'BEGIN { RS = "\001"; US = "\037"; NL = "\036"; SUB = "\035" }
+function ws(c) { return c == "\n" ? NL : (c ~ /[ \t]/ ? US : c) }
+function wsall(t,   r, k) { r = ""; for (k = 1; k <= length(t); k++) r = r ws(substr(t, k, 1)); return r }
+function flush() {
+  if (tok == "") return
+  if (want) { if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*$/) { delim = tok; delimq = tq }; want = 0 }
+  out = out (mid ? " " : "") tok; tok = ""; mid = 1; tq = 0
+}
+function addsub(t) { gsub(/\n/, NL, t); subs = subs "\n" SUB t }
+# paren(t, k): index of the ) that closes the $( starting at k, or length(t)
+function paren(t, k,   d, m, c) {
+  d = 1; m = length(t)
+  for (k = k + 2; k <= m; k++) {
+    c = substr(t, k, 1)
+    if (c == "\\") { k++; continue }
+    if (c == "\047") { while (k < m && substr(t, ++k, 1) != "\047") ; continue }
+    if (c == "(") d++
+    if (c == ")" && --d == 0) return k
+  }
+  return m
+}
+# tick(t, k): index of the backtick that closes the one at k, or length(t)
+function tick(t, k,   m) {
+  m = length(t)
+  for (k = k + 1; k <= m; k++) { if (substr(t, k, 1) == "\\") { k++; continue }; if (substr(t, k, 1) == "`") return k }
+  return m
+}
+# live(t, k): if a substitution starts at k, record it and return its last index
+function live(t, k,   c, e) {
+  c = substr(t, k, 1)
+  if (c == "$" && substr(t, k + 1, 1) == "(" && substr(t, k + 2, 1) != "(") { e = paren(t, k); addsub(substr(t, k + 2, e - k - 2)); return e }
+  if (c == "`") { e = tick(t, k); addsub(substr(t, k + 1, e - k - 1)); return e }
+  return 0
+}
+{
+  s = $0; n = length(s); out = ""; subs = ""; tok = ""; q = ""; mid = 0; want = 0; delim = ""; strip = 0; tq = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (q == "\047") { if (c == "\047") q = ""; else tok = tok ws(c); continue }
+    if (q == "\"") {
+      if (c == "\"") { q = ""; continue }
+      if (c == "\\" && i < n) { i++; c = substr(s, i, 1); tok = tok ws(c); continue }
+      if ((e = live(s, i))) { tok = tok wsall(substr(s, i, e - i + 1)); i = e; continue }
+      tok = tok ws(c); continue
+    }
+    if (c == "\\" && i < n) { i++; c = substr(s, i, 1); tq = 1; if (c != "\n") tok = tok ws(c); continue }
+    if (c == "\047" || c == "\"") { q = c; tq = 1; continue }
+    if ((e = live(s, i))) { tok = tok wsall(substr(s, i, e - i + 1)); i = e; continue }
+    if (c == "<" && substr(s, i + 1, 1) == "<" && substr(s, i + 2, 1) != "<") {
+      flush(); op = "<<"; i++
+      if (substr(s, i + 1, 1) == "-") { op = "<<-"; i++ }
+      out = out (mid ? " " : "") op; mid = 1; want = 1; strip = (op == "<<-"); continue
+    }
+    if (c == "&" && (substr(s, i - 1, 1) == ">" || substr(s, i + 1, 1) == ">")) { tok = tok c; continue }
+    if (c ~ /[ \t\n|;&()]/) {
+      flush(); want = 0
+      if (c == "\n" && delim != "") {
+        # Heredoc: the lines up to the delimiter become one argument. Without a
+        # closing delimiter it is not treated as a heredoc, so nothing is hidden.
+        start = i; body = ""; found = 0; i++
+        while (i <= n) {
+          j = index(substr(s, i), "\n")
+          line = j ? substr(s, i, j - 1) : substr(s, i)
+          i = j ? i + j : n + 1
+          chk = line; if (strip) sub(/^\t+/, "", chk)
+          if (chk == delim) { found = 1; break }
+          body = body (body == "" ? "" : NL) line
+        }
+        delim = ""
+        if (found) {
+          if (!delimq) for (k = 1; k <= length(body); k++) if ((e = live(body, k))) k = e
+          gsub(/[ \t]/, US, body)
+          out = out (mid ? " " : "") (body == "" ? NL : body) "\n"; mid = 0
+          i--; continue
+        }
+        i = start
+      }
+      if (c !~ /[ \t]/) { out = out "\n"; mid = 0 }
+      continue
+    }
+    tok = tok c
+  }
+  flush()
+  printf "%s%s", out, subs
+}' || printf '\n%s' "$BAD"
+}
+
+# restore <word>: the argument as the program receives it.
+restore() { local x="${1//$US/ }"; printf '%s' "${x//$NL/$'\n'}"; }
+
+# effective <words...>: the commands that may actually run, one per line.
+# - Leading VAR=x assignments and shell keywords (do, then, !, {, ...) are dropped.
+# - After a wrapper (env, sudo, xargs, time, timeout, nice, ..., also by path),
+#   any later word may be the program: which words are option values differs by
+#   wrapper and platform. So each word that is not an option is tried as the
+#   start of the command. This errs towards blocking: "xargs echo git push -f"
+#   is refused.
+# - env -S splits its string like a shell, and flock -c / --command runs its
+#   string with a shell: either is printed as a script to read (a line starting
+#   with \035).
+# - command -v / -V only looks names up, so it runs nothing.
+# - git and gh options before the subcommand are dropped: "git -C . push" reads
+#   as "git push".
+effective() {
+  local p v
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      [A-Za-z_]*=*)
+        case "${1%%=*}" in *[!A-Za-z0-9_]*) break ;; esac
+        shift ;;
+      '!'|'{'|do|then|else|elif|if|while|until) shift ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || return 0
+  p="${1##*/}"
+  case "$p" in
+    env|command|builtin|exec|nohup|time|nice|timeout|sudo|doas|xargs|stdbuf|ionice|caffeinate|flock)
+      shift
+      if [ "$p" = command ]; then
+        case "${1:-}" in -*[vV]*) printf 'command'; printf ' %s' "$@"; printf '\n'; return 0 ;; esac
+      fi
+      while [ $# -gt 0 ]; do
+        v=""
+        case "$p:$1" in
+          env:-S|env:--split-string) v="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
+          env:-S*) v="${1#-S}"; shift ;;
+          env:--split-string=*) v="${1#*=}"; shift ;;
+          flock:--command) v="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
+          flock:--command=*) v="${1#*=}"; shift ;;
+          flock:--*) shift; continue ;;
+          flock:-*c) v="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
+          *:-*) shift; continue ;;
+          *) effective "$@"; shift; continue ;;
+        esac
+        printf '%s%s' "$SUB" "$v"
+        if [ $# -gt 0 ]; then printf ' %s' "$@"; fi
+        printf '\n'
+        return 0
+      done
+      return 0 ;;
+  esac
+  shift
+  case "$p" in
+    git)
+      while [ $# -gt 0 ]; do
+        case "$1" in -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix) shift 2 ;; -*) shift ;; *) break ;; esac
+      done ;;
+    gh)
+      while [ $# -gt 0 ]; do
+        case "$1" in -R|--repo|--hostname) shift 2 ;; -*) shift ;; *) break ;; esac
+      done ;;
+  esac
+  printf '%s' "$p"
+  if [ $# -gt 0 ]; then printf ' %s' "$@"; fi
+  printf '\n'
+}
+
+# expand <script> <depth>: the script's commands, one per line, followed by the
+# commands of any script they run. Each command is printed as written and as
+# it may run (see effective).
+expand() {
+  local line effs eff w next d="$2"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      "$SUB"*)
+        # A substitution: a script of its own (past the depth limit, its text).
+        if [ "$d" -lt 4 ]; then expand "$(restore "${line#?}")" $((d + 1)); else printf '%s\n' "$(restore "${line#?}")"; fi
+        continue ;;
+    esac
+    printf '%s\n' "$line"
+    set -f
+    # shellcheck disable=SC2086 # split the line into its words on purpose
+    effs="$(effective $line)"
+    set +f
+    while IFS= read -r eff; do
+      [ -n "$eff" ] || continue
+      case "$eff" in
+        "$SUB"*)
+          # env -S: its string is a script.
+          if [ "$d" -lt 4 ]; then expand "$(restore "${eff#?}")" $((d + 1)); else printf '%s\n' "$(restore "${eff#?}")"; fi
+          continue ;;
+      esac
+      if [ "$eff" != "$line" ]; then printf '%s\n' "$eff"; fi
+      [ "$d" -lt 4 ] || continue
+      set -f
+      # shellcheck disable=SC2086
+      set -- $eff
+      set +f
+      case "$1" in
+        sh|bash|zsh|dash|ksh)
+          # A shell runs the word after -c (any -...c flag), or a heredoc body (its last word).
+          shift; next=0
+          for w in "$@"; do
+            if [ "$next" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); next=0; continue; fi
+            case "$w" in --*) ;; -*c) next=1 ;; '<<'|'<<-') next=2 ;; esac
+          done
+          if [ "$next" -eq 2 ]; then expand "$(restore "$w")" $((d + 1)); fi ;;
+        eval)
+          shift
+          w=""; for eff in "$@"; do w="$w $(restore "$eff")"; done
+          expand "$w" $((d + 1)) ;;
+      esac
+    done <<EOF2
+$effs
+EOF2
+  done <<EOF
+$(tokenize "$1")
+EOF
+}
+lines="$(expand "$cmd" 0)"
+# Fail closed, even in warn mode: a command that cannot be read is not checked.
+case "$lines" in
+  *"$BAD"*) record "blocked" "unreadable"; echo "agent-ops guard: blocked: the command could not be read" >&2; exit 2 ;;
+esac
+
+# Policy lines, one rule each:
+#   <extended regex> ## <reason>                     block when a command matches
+#   <extended regex> !! <extended regex> ## <reason>  block when a command matches the first and not the second
+# Each command is checked on its own, so another command on the line cannot
+# satisfy an "only with" requirement.
 check_file() {
-  local f="$1" line re reason
+  local f="$1" line rule re need reason n
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
-    re="${line%% ## *}"
+    rule="${line%% ## *}"
     reason="${line#* ## }"
-    if printf '%s' "$cmd" | grep -Eq -- "$re"; then
-      block "$reason"
+    re="$rule"; need=""
+    case "$rule" in
+      *' !! '*) re="${rule%% !! *}"; need="${rule#* !! }" ;;
+    esac
+    if [ -z "$need" ]; then
+      if printf '%s\n' "$lines" | grep -Eq -- "$re"; then block "$reason"; fi
+      continue
     fi
+    for n in $(printf '%s\n' "$lines" | grep -En -- "$re" | cut -d: -f1); do
+      if ! printf '%s\n' "$lines" | sed -n "${n}p" | grep -Eq -- "$need"; then block "$reason"; fi
+    done
   done < "$f"
 }
 

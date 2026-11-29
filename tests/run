@@ -46,6 +46,10 @@ harness_sh = "sleep 300"
 secret_store = "file"
 github_app_client_id = "Iv1.test"
 EOF
+# A harness that records the environment it was started with, then idles. Reading
+# a file works the same on macOS and Linux (there is no /proc on a Mac).
+envout="$work/agent-env.out"
+printf 'harness_envsh = "sh -c '\''env > %s; exec sleep 300'\''"\n' "$envout" >> "$ws/workspace.toml"
 # The appended keys come after the template's, so make them win.
 sed -i.bak -e '/^secret_store = "auto"/d' -e '/^github_app_client_id = ""/d' "$ws/workspace.toml"
 sed -i.bak 's/^guard_mode = "warn"/guard_mode = "enforce"/' "$ws/workspace.toml"
@@ -68,6 +72,9 @@ t  "writes the identity file for the harness" grep -q "You are \`$dev1\`" "$ws/a
 eq "sets the git author to the agent id" "$dev1" "$(git config -f "$ws/agents/$dev1/gitconfig" user.name)"
 eq "rewrites SSH remotes to HTTPS" "2" "$(git config -f "$ws/agents/$dev1/gitconfig" --get-all url.https://github.com/.insteadOf | wc -l | tr -d ' ')"
 eq "no stray agent folders" "4" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
+adv="$(agent-ops spawn advisor sh --parent owner --no-start 2>/dev/null)"
+eq "accepts an explicit --parent owner" "owner" "$(jq -r .parent "$ws/agents/$adv/identity.json" 2>/dev/null)"
+t  "points the agent at the workspace rules" grep -q "$ws/memory/rules" "$ws/agents/$dev1/ws/AGENTS.md"
 
 echo "messaging"
 m1="$(echo "do the first thing" | AGENT_ID="$coord" lane-send "$dev1" item --item T-1 - 2>/dev/null)"
@@ -123,12 +130,150 @@ tn "dev may not push to main by refspec" g dev "git push origin HEAD:main"
 tn "dev may not force push" g dev "git push -f origin x"
 tn "dev may not merge through the API" g dev "gh api -X PUT repos/o/r/pulls/3/merge"
 tn "dev may not edit comments" g dev "gh pr comment 3 --edit-last -b hi"
+tn "dev may not edit comments with the method before the path" g dev "gh api -X PATCH repos/o/r/issues/comments/123 -f body=x"
+tn "dev may not delete comments with --method before the path" g dev "gh api --method DELETE repos/o/r/pulls/comments/123"
+tn "the coordinator may not edit comments either" g coordinator "gh api -X PATCH repos/o/r/issues/comments/123 -f body=x"
+tn "the coordinator may not delete comments either" g coordinator "gh pr comment 3 --delete-last"
+t  "reading a comment is fine" g dev "gh api repos/o/r/issues/comments/123"
+tn "dev may not force push with a + refspec" g dev "git push origin +agent/me/dev-sh-1/T-1"
+tn "dev may not force push HEAD with a + refspec" g dev "git push origin +HEAD:agent/me/dev-sh-1/T-1"
+tn "quoting the + refspec does not get past the guard" g dev "git push origin '+agent/me/dev-sh-1/T-1'"
+tn "quoting the method does not get past the guard" g dev "gh api -X 'PATCH' repos/o/r/issues/comments/123 -f body=x"
+tn "double-quoting the method does not either" g dev "gh api --method \"DELETE\" repos/o/r/issues/comments/123"
+tn "a commit comment edit is blocked too" g dev "gh api -X PATCH repos/o/r/comments/123 -f body=x"
+tn "comment edits through GraphQL are blocked" g dev "gh api graphql -f query='mutation { updateIssueComment(input: {id: \"x\", body: \"y\"}) { clientMutationId } }'"
+t  "an issue update whose body mentions comments/123 is fine" g dev "gh api -X PATCH repos/o/r/issues/5 -f body='see comments/123 for context'"
+tn "a quoted | in a jq filter does not hide a later method" g dev "gh api repos/o/r/issues/comments/123 --jq '.body | length' -X PATCH -f body=x"
+t  "reading a comment with a jq filter is fine" g dev "gh api repos/o/r/issues/comments/123 --jq '.body | length'"
+t  "a rule does not reach into the next command" g dev "git push origin agent/me/dev-sh-1/T-1 && echo --force"
+tn "dev may not push to main by full ref" g dev "git push origin HEAD:refs/heads/main"
+tn "nor by a bare full ref" g dev "git push origin refs/heads/main"
+tn "dev may not merge through GraphQL" g dev "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\", expectedHeadOid: \"0123abc\"}) { clientMutationId } }'"
+tn "a GraphQL call whose text names mergePullRequest is refused (accepted limit)" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"Document mergePullRequest behaviour\"}) { clientMutationId } }'"
+tn "a GraphQL call whose text names deleteIssueComment is refused (accepted limit)" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"never call deleteIssueComment here\"}) { clientMutationId } }'"
+tn "a GraphQL comment between the merge mutation and ( does not hide it" g coordinator "gh api graphql -f query='mutation { mergePullRequest # merge the reviewed pull request
+(input: {pullRequestId: \"x\"}) { clientMutationId } }'"
+tn "nor does one between a comment-edit mutation and (" g dev "gh api graphql -f query='mutation { updateIssueComment # update the existing comment
+(input: {id: \"x\", body: \"y\"}) { clientMutationId } }'"
+t  "other GraphQL mutations are fine" g dev "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"looks good\"}) { clientMutationId } }'"
+t  "a new comment that discusses --edit-last is fine" g dev "gh pr comment 3 --body 'Please do not use --edit-last'"
+t  "a PR body that mentions a force push is fine" g dev "gh pr create --title x --body 'never git push --force here'"
+t  "a comment that names a token variable is fine" g dev "gh pr comment 3 -b 'set GH_TOKEN= in your shell'"
+t  "a comment that names API endpoints is fine" g dev "gh pr comment 3 -b 'the api has /merge and /dispatches endpoints'"
+tn "the short approve flag is blocked" g dev "gh pr review 3 -a"
+tn "a comment edit inside bash -c is seen" g dev "bash -c \"gh pr comment 3 --edit-last -b x\""
+tn "a force push inside bash -lc is seen" g dev "bash -lc 'git push origin +agent/me/dev-sh-1/T-1'"
+tn "a force push inside eval is seen" g dev "eval 'git push origin +agent/me/dev-sh-1/T-1'"
+tn "a long option before -c does not hide the script" g dev "bash --norc -c 'git push origin +agent/me/dev-sh-1/T-1'"
+t  "a heredoc commit message that mentions a force push is fine" g dev "git commit -m \"\$(cat <<'EOF'
+Explain why we never git push --force; see comments/12
+
+Co-Authored-By: a <b@c>
+EOF
+)\""
+t  "writing a file with a heredoc is data, not commands" g dev "cat <<'EOF' > notes.md
+gh api -X PATCH repos/o/r/issues/comments/1
+git push origin +x
+EOF"
+tn "a heredoc fed to a shell is read as commands" g dev "bash <<'EOF'
+git push origin +agent/me/dev-sh-1/T-1
+EOF"
+tn "commands after a heredoc are still checked" g dev "cat <<EOF > notes.md
+hello
+EOF
+git push origin +agent/me/dev-sh-1/T-1"
+tn "a << that is not a heredoc does not hide later commands" g dev "echo \$((1<<2))
+git push origin +agent/me/dev-sh-1/T-1"
+t  "Markdown inline code in a quoted comment is text" g dev "gh issue comment 9 --body 'Use \`git push --force\` only in an emergency'"
+t  "a single-quoted \$( ) is text" g dev "gh pr comment 3 --body 'never run \$(git push --force)'"
+t  "a substitution in a body is checked on its own, not the body" g dev "gh pr comment 3 --body \"Fixed in \$(git rev-parse --short HEAD); never git push --force\""
+tn "a double-quoted \$( ) runs, so it is checked" g dev "echo \"\$(git push origin +agent/me/dev-sh-1/T-1)\""
+tn "an unquoted backtick substitution is checked" g dev "echo \`git push origin +agent/me/dev-sh-1/T-1\`"
+tn "a substitution in an unquoted heredoc runs, so it is checked" g dev "cat <<EOF
+\$(git push origin +agent/me/dev-sh-1/T-1)
+EOF"
+t  "a quoted heredoc keeps \$( ) as text" g dev "cat <<'EOF'
+\$(git push origin +agent/me/dev-sh-1/T-1)
+EOF"
+t  "arithmetic is not a substitution" g dev "echo \$((2 + 3)) && git push origin agent/me/dev-sh-1/T-1"
+tn "a combined short flag with f is a force push" g dev "git push -uf origin agent/me/dev-sh-1/T-1"
+tn "so is f first" g dev "git push -fu origin agent/me/dev-sh-1/T-1"
+t  "other combined short flags are fine" g dev "git push -uq origin agent/me/dev-sh-1/T-1"
+tn "a combined short flag before -X is seen" g dev "gh api -iXPATCH repos/o/r/issues/comments/123"
+mkdir -p "$work/brokenawk"; printf '#!/bin/sh\nexit 1\n' > "$work/brokenawk/awk"; chmod +x "$work/brokenawk/awk"
+tn "if the command cannot be read, the guard blocks" env PATH="$work/brokenawk:$PATH" AGENT_ROLE=dev agent-ops guard --command "git status"
+tn "git global options do not hide the subcommand" g dev "git -C . push --force origin agent/me/dev-sh-1/T-1"
+tn "nor does git -c" g dev "git -c color.ui=false push -f origin agent/me/dev-sh-1/T-1"
+tn "gh -R does not hide a comment edit" g dev "gh -R o/r pr comment 3 --edit-last -b x"
+tn "gh -R does not hide a merge" g dev "gh -R o/r pr merge 3 --squash"
+tn "variable prefixes do not hide the command" g dev "FOO=1 git push -f origin agent/me/dev-sh-1/T-1"
+tn "command and env prefixes do not either" g dev "command env -i git push -f origin agent/me/dev-sh-1/T-1"
+tn "xargs runs its command" g dev "echo x | xargs -n 1 git push -f origin"
+tn "a subshell does not hide the command" g dev "(cd x && git push -f origin agent/me/dev-sh-1/T-1)"
+tn "nor does one without spaces" g dev "(git push origin agent/me/dev-sh-1/T-1 -f)"
+tn "a loop body is checked" g dev "for b in a; do git push -f origin \$b; done"
+tn "env before a shell still runs the script" g dev "env FOO=1 bash -c 'git push origin +agent/me/dev-sh-1/T-1'"
+t  "printing a shell command is fine" g dev "printf '%s\n' bash -c 'git push --force origin topic'"
+t  "printing an eval is fine" g dev "printf '%s\n' eval 'git push --force origin topic'"
+t  "echoing a git command is fine" g dev "echo git push --force"
+t  "git global options on a normal push are fine" g dev "git -C . push origin agent/me/dev-sh-1/T-1"
+tn "a wrapper given by path does not hide the command" g dev "/usr/bin/env git push --force origin topic"
+tn "env -S runs its string as a command" g dev "env -S 'git push --force origin topic'"
+tn "so does env --split-string=" g dev "env --split-string='git push --force origin topic'"
+tn "sudo long options take their value" g dev "sudo --user root git push --force origin topic"
+tn "xargs long options take their value" g dev "xargs --max-args 1 git push --force origin topic"
+tn "xargs given by path runs its command" g dev "/usr/bin/xargs git push -f origin"
+t  "command -v only looks names up" g dev "command -v git push --force"
+t  "command -V only looks names up" g dev "command -V git"
+tn "env -S splits its string like a shell" g dev "env -S 'sh -c \"git push --force origin topic\"'"
+tn "so does env -S given by path" g dev "/usr/bin/env -S 'sh -c \"git push --force origin topic\"'"
+tn "an unlisted env option value does not hide the command" g dev "env -P /usr/bin git push --force origin topic"
+tn "nor does a time option value" g dev "/usr/bin/time -o /tmp/timing.out git push --force origin topic"
+tn "nor does a GNU xargs long option" g dev "xargs --replace X git push --force origin X"
+tn "nor does a timeout option and duration" g dev "timeout --preserve-status 5 git push -f origin agent/me/dev-sh-1/T-1"
+tn "nested wrappers do not hide the command" g dev "sudo -u me nice -n 5 env -i git push -f origin agent/me/dev-sh-1/T-1"
+tn "flock -c runs its string as a script" g dev "flock /tmp/agent-ops.lock -c 'git push --force origin topic'"
+tn "so does flock --command" g dev "/usr/bin/flock /tmp/agent-ops.lock --command 'git push --force origin topic'"
+tn "and flock --command=" g dev "flock /tmp/agent-ops.lock --command='git push --force origin topic'"
+t  "a flock script that is fine is allowed" g dev "flock /tmp/agent-ops.lock -c 'git push origin agent/me/dev-sh-1/T-1'"
+tn "an approval inside a combined short flag is seen" g dev "gh pr review 3 -ablooks-good"
+t  "a review comment with a body is fine" g dev "gh pr review 3 -c -b 'approve later'"
+tn "overriding a token inside \$( ) is seen" g dev "echo \$(GH_TOKEN=x gh api user)"
+tn "a merge wrapped in sh -c is still seen" g dev "sh -c 'gh pr merge 3 --squash'"
 tn "nobody may read SSH keys" g dev "cat ~/.ssh/id_ed25519"
 tn "nobody may override the token" g coordinator "GH_TOKEN=abc gh pr list"
 tn "nobody may run gh auth" g coordinator "gh auth token"
 tn "nobody may print the token" g dev "agent-ops token"
 tn "nobody may use --admin" g coordinator "gh pr merge 3 --admin"
-t  "coordinator may merge" g coordinator "gh pr merge 3 --squash"
+t  "coordinator may merge a pinned head" g coordinator "gh pr merge 3 --squash --match-head-commit 0123abc"
+tn "coordinator may not merge without pinning the head" g coordinator "gh pr merge 3 --squash"
+tn "a pin needs a commit, not just the flag" g coordinator "gh pr merge 3 --squash --match-head-commit"
+tn "a pin inside the merge message does not count" g coordinator "gh pr merge 3 --squash -b '--match-head-commit deadbeef'"
+tn "nor a pin-shaped merge message with =" g coordinator "gh pr merge 3 --squash -b '--match-head-commit=deadbeef'"
+tn "nor one inside a longer message" g coordinator "gh pr merge 3 --squash --body 'done --match-head-commit deadbeef'"
+t  "a quoted SHA for the real option is accepted" g coordinator "gh pr merge 3 --squash --match-head-commit \"0123abc\""
+t  "the --match-head-commit=<sha> form is accepted" g coordinator "gh pr merge 3 --squash --match-head-commit=0123abc"
+t  "a message next to a real pin is fine" g coordinator "gh pr merge 3 --squash -b 'ship it' --match-head-commit 0123abc"
+tn "a pin in a later && command does not count" g coordinator "gh pr merge 3 --squash && echo --match-head-commit 0123abc"
+tn "nor one in a command the merge pipes into" g coordinator "gh pr merge 3 --squash | echo --match-head-commit 0123abc"
+tn "nor one in an earlier command" g coordinator "echo --match-head-commit 0123abc; gh pr merge 3 --squash"
+t  "a pinned merge with redirects and a pipe is fine" g coordinator "gh pr merge 3 --squash --match-head-commit 0123abc 2>&1 | tail -1"
+t  "a pinned merge inside sh -c is fine" g coordinator "sh -c 'gh pr merge 3 --squash --match-head-commit 0123abc'"
+tn "gh --repo does not hide an unpinned merge" g coordinator "gh --repo o/r pr merge 3 --squash"
+t  "a pinned merge with gh -R before the subcommand is fine" g coordinator "gh -R o/r pr merge 3 --squash --match-head-commit 0123abc"
+tn "an API merge without the reviewed head is refused" g coordinator "gh api -X PUT repos/o/r/pulls/3/merge"
+t  "an API merge pinned with sha is fine" g coordinator "gh api -X PUT repos/o/r/pulls/3/merge -f sha=0123abc -f merge_method=squash"
+tn "a GraphQL merge without the reviewed head is refused" g coordinator "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'"
+tn "GraphQL merges are refused even when pinned" g coordinator "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\", expectedHeadOid: \"0123abc\"}) { clientMutationId } }'"
+tn "a pin in a GraphQL comment does not help" g coordinator "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } } # expectedHeadOid: deadbeef'"
+tn "nor does the variable form" g coordinator "gh api graphql -F id=x -F expectedHeadOid=0123abc -f query='mutation(\$id: ID!, \$expectedHeadOid: GitObjectID!) { mergePullRequest(input: {pullRequestId: \$id, expectedHeadOid: \$expectedHeadOid}) { clientMutationId } }'"
+tn "nor GraphQL auto-merge" g coordinator "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'"
+tn "the coordinator may not push to main by full ref" g coordinator "git push origin HEAD:refs/heads/master"
+tn "an unpinned merge inside sh -c is not" g coordinator "sh -c 'gh pr merge 3 --squash'"
+printf '%s\n' 'git[[:space:]]+commit !! --signoff ## workspace rule: commits are signed off' > "$ws/policy/all.deny"
+tn "a workspace require rule blocks when the requirement is missing" g dev "git commit -m x"
+t  "and allows it when present" g dev "git commit --signoff -m x"
+rm -f "$ws/policy/all.deny"
 t  "coordinator may approve" g coordinator "gh pr review 3 --approve"
 t  "reviewer may comment" g reviewer "gh pr comment 3 -b looks-good"
 tn "reviewer may not commit" g reviewer "git commit -am x"
@@ -197,6 +342,41 @@ EOF
 t  "device-flow login completes after a pending poll" env PATH="$fake:$PATH" agent-ops login
 eq "and stores the new token" "ghu_login" "$(agent-ops token 2>/dev/null)"
 
+echo "link"
+mkdir -p "$ws/harness/claude"
+printf '{"theme":"dark","hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"my-own-hook"}]}]}}\n' > "$ws/harness/claude/settings.json"
+chmod 600 "$ws/harness/claude/settings.json"
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+t  "links skills and the guard hook into the workspace" agent-ops link
+eq "keeps the settings file's permissions" "600" "$(mode "$ws/harness/claude/settings.json")"
+eq "creates a new hooks file readable by the owner only" "600" "$(mode "$ws/harness/codex/hooks.json")"
+guardcmd="$repo/bin/agent-ops guard"
+eq "the Claude hook runs the guard on shell commands" "$guardcmd" \
+  "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Bash") | .hooks[].command' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "keeps the existing Claude settings" "dark" "$(jq -r .theme "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "keeps the existing Claude hooks" "my-own-hook" \
+  "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Edit") | .hooks[].command' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "the Codex hook runs the guard" "$guardcmd" \
+  "$(jq -r '[.hooks.PreToolUse[].hooks[].command] | map(select(. == "'"$guardcmd"'")) | .[0]' "$ws/harness/codex/hooks.json" 2>/dev/null)"
+t  "Claude sees the skills" test -f "$ws/harness/claude/skills/lane-loop/SKILL.md"
+t  "Codex sees the skills" test -f "$ws/harness/codex/skills/coordinator-loop/SKILL.md"
+t  "link is repeatable" agent-ops link
+eq "does not add the Claude hook twice" "1" \
+  "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "does not add the Codex hook twice" "1" \
+  "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/codex/hooks.json" 2>/dev/null)"
+tn "link refuses to run as an agent" env AGENT_ID="$dev1" agent-ops link
+printf '{"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"%s"}]}]}}\n' "$guardcmd" > "$ws/harness/claude/settings.json"
+t  "link runs with the guard already on another tool" agent-ops link
+eq "still installs the guard on shell commands" "1" \
+  "$(jq '[.hooks.PreToolUse[] | select(.matcher=="Bash") | .hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "and keeps the guard on the other tool" "1" \
+  "$(jq '[.hooks.PreToolUse[] | select(.matcher=="Edit") | .hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit","hooks":[{"type":"command","command":"%s"}]}]}}\n' "$guardcmd" > "$ws/harness/claude/settings.json"
+agent-ops link >/dev/null 2>&1
+eq "an entry that already covers shell commands is not duplicated" "1" \
+  "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
+
 echo "attach and retire"
 src="$work/src-repo.$$"
 git init -q "$src" && git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
@@ -214,16 +394,18 @@ eq "never reuses a retired id" "dev-sh-3" "$again"
 if command -v tmux >/dev/null 2>&1; then
   echo "tmux"
   agent-ops retire "$again" >/dev/null 2>&1
-  live="$(GH_TOKEN=leak GITHUB_TOKEN=leak SSH_AUTH_SOCK=/tmp/leak agent-ops spawn dev sh --parent "$coord" 2>/dev/null)"
-  sleep 1
+  rm -f "$envout"
+  live="$(GH_TOKEN=leak GITHUB_TOKEN=leak SSH_AUTH_SOCK=/tmp/leak agent-ops spawn dev envsh --parent "$coord" 2>/dev/null)"
+  n=0
+  while [ ! -s "$envout" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
   t  "starts the agent in the workspace's tmux server" tmux -L ao-demo has-session -t "=$live"
-  envs="$(tr '\0' '\n' < "/proc/$(tmux -L ao-demo list-panes -t "=$live" -F '#{pane_pid}' 2>/dev/null)/environ" 2>/dev/null || true)"
-  if [ -n "$envs" ]; then
-    eq "the agent sees its id" "AGENT_ID=$live" "$(printf '%s\n' "$envs" | grep '^AGENT_ID=')"
-    eq "the agent sees its role" "AGENT_ROLE=dev" "$(printf '%s\n' "$envs" | grep '^AGENT_ROLE=')"
-    eq "the owner's tokens do not come along" "" "$(printf '%s\n' "$envs" | grep -E '^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=' || true)"
-    t  "git is pointed at the agent's config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GIT_CONFIG_GLOBAL=.*/agents/$live/gitconfig\$'" _ "$envs"
-  fi
+  envs="$(cat "$envout" 2>/dev/null || true)"
+  t  "the agent's environment was recorded" test -n "$envs"
+  eq "the agent sees its id" "AGENT_ID=$live" "$(printf '%s\n' "$envs" | grep '^AGENT_ID=')"
+  eq "the agent sees its role" "AGENT_ROLE=dev" "$(printf '%s\n' "$envs" | grep '^AGENT_ROLE=')"
+  eq "the owner's tokens do not come along" "" "$(printf '%s\n' "$envs" | grep -E '^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=' || true)"
+  t  "git is pointed at the agent's config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GIT_CONFIG_GLOBAL=.*/agents/$live/gitconfig\$'" _ "$envs"
+  t  "gh is pointed at the workspace config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GH_CONFIG_DIR=$ws/harness/gh\$'" _ "$envs"
   t  "doctor passes" agent-ops doctor
   t  "retire stops the session" agent-ops retire "$live"
   tn "the session is gone" tmux -L ao-demo has-session -t "=$live"

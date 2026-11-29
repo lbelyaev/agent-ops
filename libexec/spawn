@@ -31,7 +31,7 @@ ws="$(ao_ws)"
 hcmd="$(ao_conf "harness_$harness")"
 if [ -z "$hcmd" ]; then ao_die "no harness_$harness entry in $ws/workspace.toml"; fi
 
-if [ -z "$parent" ]; then
+if [ -z "$parent" ] || [ "$parent" = "owner" ]; then
   parent="owner"
 else
   ao_agent_dir "$parent" >/dev/null
@@ -110,6 +110,10 @@ git config -f "$gc" --add "url.https://github.com/.insteadOf" "ssh://git@github.
   printf 'Your parent is `%s`.\n\n' "$parent"
   printf '# Mandate\n\n'
   cat "$dir/mandate.md"
+  printf '\n# Rules\n\n'
+  printf 'The workspace rules are in `%s/memory/rules/`. Read them before you plan, review or decide.\n' "$ws"
+  printf 'They are decisions the owner has already made: apply them, and do not ask about them again.\n'
+  printf 'If a rule does not settle something and it matters, ask your parent rather than guess.\n'
   printf '\n# Messaging\n\n'
   printf -- '- `lane-wait` returns your next message. A message is redelivered until you acknowledge it.\n'
   printf -- '- `lane-ack <msg-id>` marks a message handled.\n'
