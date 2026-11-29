@@ -177,75 +177,74 @@ function live(t, k,   c, e) {
 # restore <word>: the argument as the program receives it.
 restore() { local x="${1//$US/ }"; printf '%s' "${x//$NL/$'\n'}"; }
 
-# effective <words...>: the command that actually runs, as words. Prefixes are
-# dropped (VAR=x, env, command, exec, nohup, time, nice, timeout, sudo, xargs,
-# also given by path, with their options and option values, and shell keywords
-# such as do/then/!), and so are git and gh options before the subcommand, so
-# "git -C . push" reads as "git push". env -S splits its string into the
-# command. command -v/-V only looks names up, so it runs nothing.
+# effective <words...>: the commands that may actually run, one per line.
+# - Leading VAR=x assignments and shell keywords (do, then, !, {, ...) are dropped.
+# - After a wrapper (env, sudo, xargs, time, timeout, nice, ..., also by path),
+#   any later word may be the program: which words are option values differs by
+#   wrapper and platform. So each word that is not an option is tried as the
+#   start of the command. This errs towards blocking: "xargs echo git push -f"
+#   is refused.
+# - env -S splits its string like a shell: it is printed as a script to read
+#   (a line starting with \035).
+# - command -v / -V only looks names up, so it runs nothing.
+# - git and gh options before the subcommand are dropped: "git -C . push" reads
+#   as "git push".
 effective() {
-  local p o v
+  local p v
   while [ $# -gt 0 ]; do
     case "$1" in
       [A-Za-z_]*=*)
         case "${1%%=*}" in *[!A-Za-z0-9_]*) break ;; esac
-        shift; continue ;;
-    esac
-    p="${1##*/}"
-    case "$p" in
-      env|command|builtin|exec|nohup|time|nice|timeout|sudo|xargs|'!'|'{'|do|then|else|elif|if|while|until) ;;
+        shift ;;
+      '!'|'{'|do|then|else|elif|if|while|until) shift ;;
       *) break ;;
     esac
-    shift
-    while [ $# -gt 0 ]; do
-      o="$1"; v=""
-      case "$p:$o" in
-        command:-*[vV]*) printf 'command'; printf ' %s' "$@"; return 0 ;;
-        env:-S|env:--split-string) v="${2:-}"; shift 2 ;;
-        env:-S*) v="${o#-S}"; shift ;;
-        env:--split-string=*) v="${o#*=}"; shift ;;
-        env:-u|env:-C|env:--unset|env:--chdir|\
-        sudo:-[ugChprtUDRT]|sudo:--user|sudo:--group|sudo:--host|sudo:--prompt|sudo:--role|sudo:--type|\
-        sudo:--other-user|sudo:--close-from|sudo:--chdir|sudo:--chroot|sudo:--command-timeout|\
-        xargs:-[ILnPdEas]|xargs:--max-args|xargs:--max-procs|xargs:--delimiter|xargs:--arg-file|\
-        xargs:--max-chars|xargs:--process-slot-var|\
-        nice:-n|nice:--adjustment|timeout:-[sk]|timeout:--signal|timeout:--kill-after|exec:-a) shift 2; continue ;;
-        *:--) shift; break ;;
-        *:-*) shift; continue ;;
-        timeout:*) shift; break ;;
-        *) break ;;
-      esac
-      # env -S: the string is the command and its first arguments.
-      set -f
-      # shellcheck disable=SC2086 # split the string into words on purpose
-      set -- ${v//$US/ } "$@"
-      set +f
-      break
-    done
   done
   [ $# -gt 0 ] || return 0
-  p="$1"; shift
+  p="${1##*/}"
   case "$p" in
-    git|*/git)
-      p="git"
+    env|command|builtin|exec|nohup|time|nice|timeout|sudo|doas|xargs|stdbuf|ionice|caffeinate|flock)
+      shift
+      if [ "$p" = command ]; then
+        case "${1:-}" in -*[vV]*) printf 'command'; printf ' %s' "$@"; printf '\n'; return 0 ;; esac
+      fi
+      while [ $# -gt 0 ]; do
+        v=""
+        case "$p:$1" in
+          env:-S|env:--split-string) v="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
+          env:-S*) v="${1#-S}"; shift ;;
+          env:--split-string=*) v="${1#*=}"; shift ;;
+          *:-*) shift; continue ;;
+          *) effective "$@"; shift; continue ;;
+        esac
+        printf '%s%s' "$SUB" "$v"
+        if [ $# -gt 0 ]; then printf ' %s' "$@"; fi
+        printf '\n'
+        return 0
+      done
+      return 0 ;;
+  esac
+  shift
+  case "$p" in
+    git)
       while [ $# -gt 0 ]; do
         case "$1" in -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix) shift 2 ;; -*) shift ;; *) break ;; esac
       done ;;
-    gh|*/gh)
-      p="gh"
+    gh)
       while [ $# -gt 0 ]; do
         case "$1" in -R|--repo|--hostname) shift 2 ;; -*) shift ;; *) break ;; esac
       done ;;
   esac
   printf '%s' "$p"
   if [ $# -gt 0 ]; then printf ' %s' "$@"; fi
+  printf '\n'
 }
 
 # expand <script> <depth>: the script's commands, one per line, followed by the
-# commands of any script they run. Each command is printed as it runs (see
-# effective) and, if that differs, also as written, for rules about any word.
+# commands of any script they run. Each command is printed as written and as
+# it may run (see effective).
 expand() {
-  local line eff w next d="$2"
+  local line effs eff w next d="$2"
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     case "$line" in
@@ -254,32 +253,42 @@ expand() {
         if [ "$d" -lt 4 ]; then expand "$(restore "${line#?}")" $((d + 1)); else printf '%s\n' "$(restore "${line#?}")"; fi
         continue ;;
     esac
+    printf '%s\n' "$line"
     set -f
     # shellcheck disable=SC2086 # split the line into its words on purpose
-    eff="$(effective $line)"
+    effs="$(effective $line)"
     set +f
-    printf '%s\n' "$eff"
-    if [ "$eff" != "$line" ]; then printf '%s\n' "$line"; fi
-    [ "$d" -lt 4 ] || continue
-    set -f
-    # shellcheck disable=SC2086
-    set -- $eff
-    set +f
-    [ $# -gt 0 ] || continue
-    case "$1" in
-      sh|*/sh|bash|*/bash|zsh|*/zsh|dash|*/dash|ksh|*/ksh)
-        # A shell runs the word after -c (any -...c flag), or a heredoc body (its last word).
-        shift; next=0
-        for w in "$@"; do
-          if [ "$next" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); next=0; continue; fi
-          case "$w" in --*) ;; -*c) next=1 ;; '<<'|'<<-') next=2 ;; esac
-        done
-        if [ "$next" -eq 2 ]; then expand "$(restore "$w")" $((d + 1)); fi ;;
-      eval)
-        shift
-        w=""; for line in "$@"; do w="$w $(restore "$line")"; done
-        expand "$w" $((d + 1)) ;;
-    esac
+    while IFS= read -r eff; do
+      [ -n "$eff" ] || continue
+      case "$eff" in
+        "$SUB"*)
+          # env -S: its string is a script.
+          if [ "$d" -lt 4 ]; then expand "$(restore "${eff#?}")" $((d + 1)); else printf '%s\n' "$(restore "${eff#?}")"; fi
+          continue ;;
+      esac
+      if [ "$eff" != "$line" ]; then printf '%s\n' "$eff"; fi
+      [ "$d" -lt 4 ] || continue
+      set -f
+      # shellcheck disable=SC2086
+      set -- $eff
+      set +f
+      case "$1" in
+        sh|bash|zsh|dash|ksh)
+          # A shell runs the word after -c (any -...c flag), or a heredoc body (its last word).
+          shift; next=0
+          for w in "$@"; do
+            if [ "$next" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); next=0; continue; fi
+            case "$w" in --*) ;; -*c) next=1 ;; '<<'|'<<-') next=2 ;; esac
+          done
+          if [ "$next" -eq 2 ]; then expand "$(restore "$w")" $((d + 1)); fi ;;
+        eval)
+          shift
+          w=""; for eff in "$@"; do w="$w $(restore "$eff")"; done
+          expand "$w" $((d + 1)) ;;
+      esac
+    done <<EOF2
+$effs
+EOF2
   done <<EOF
 $(tokenize "$1")
 EOF
