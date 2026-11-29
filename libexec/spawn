@@ -57,15 +57,6 @@ case "$role" in
     fi ;;
 esac
 
-# With folder trust on, check the Claude config before anything is created, so
-# a broken file never leaves a half-made agent behind.
-if [ "$(ao_conf trust_agent_folders false)" = "true" ]; then
-  cj="$ws/harness/claude/.claude.json"
-  if [ -s "$cj" ] && ! jq -e 'type == "object"' "$cj" >/dev/null 2>&1; then
-    ao_die "cannot read $cj as a JSON object; fix it before spawning (trust_agent_folders is on)"
-  fi
-fi
-
 # Mint an id that has never been used, including by retired agents.
 n=1
 while :; do
@@ -78,6 +69,26 @@ while :; do
   n=$((n + 1))
   if [ "$n" -gt 9999 ]; then ao_die "could not mint an agent id"; fi
 done
+
+# Folder trust: check both configs with this agent's real folder while the
+# claimed id is still an empty folder, so a refusal leaves nothing behind.
+trust="$(ao_conf trust_agent_folders false)"
+trust_jq='.projects = (.projects // {}) | .projects[$d] = ((.projects[$d] // {}) + {hasTrustDialogAccepted: true})'
+cj="$ws/harness/claude/.claude.json"
+ct="$ws/harness/codex/config.toml"
+folder="$ws/agents/$id/ws"
+if [ "$trust" = "true" ]; then
+  if [ -s "$cj" ] && ! jq --arg d "$folder" "$trust_jq" "$cj" >/dev/null 2>&1; then
+    rmdir "$ws/agents/$id"
+    ao_die "cannot record folder trust in $cj (not valid JSON, or projects is not an object); fix it and spawn again"
+  fi
+  # The folder is new (ids are never reused), so only a hand edit can mention it.
+  # The Codex config is only ever appended to, never edited in place.
+  if [ -f "$ct" ] && grep -qF "$folder" "$ct"; then
+    rmdir "$ws/agents/$id"
+    ao_die "$ct already mentions $folder; remove that entry and spawn again"
+  fi
+fi
 
 dir="$ws/agents/$id"
 mkdir -p "$dir/inbox/tmp" "$dir/inbox/new" "$dir/inbox/cur" "$dir/inbox/done" \
@@ -147,34 +158,16 @@ cp "$dir/ws/AGENTS.md" "$dir/ws/CLAUDE.md"
 
 # Folder trust: Claude and Codex ask once per folder whether to trust it, in a
 # terminal nobody watches. The owner can grant it for agents' own folders with
-# trust_agent_folders = true; then only this agent's folder is recorded.
-if [ "$(ao_conf trust_agent_folders false)" = "true" ]; then
-  folder="$dir/ws"
-  cj="$ws/harness/claude/.claude.json"
+# trust_agent_folders = true; then only this agent's folder is recorded (checked
+# above, before the agent existed).
+if [ "$trust" = "true" ]; then
   mkdir -p "$ws/harness/claude" "$ws/harness/codex"
   if [ ! -s "$cj" ]; then (umask 077; printf '{}\n' > "$cj"); fi
   cp -p "$cj" "$cj.tmp"
-  jq --arg d "$folder" \
-    '.projects = (.projects // {}) | .projects[$d] = ((.projects[$d] // {}) + {hasTrustDialogAccepted: true})' \
-    "$cj" > "$cj.tmp" || { rm -f "$cj.tmp"; ao_die "could not update $cj (is it valid JSON?)"; }
+  jq --arg d "$folder" "$trust_jq" "$cj" > "$cj.tmp" || { rm -f "$cj.tmp"; ao_die "could not update $cj"; }
   mv "$cj.tmp" "$cj"
-  ct="$ws/harness/codex/config.toml"
   key="$(printf '%s' "$folder" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  header="[projects.\"$key\"]"
-  if grep -qxF "$header" "$ct" 2>/dev/null; then
-    # The folder's table exists: set trust_level inside it, keep its other keys.
-    cp -p "$ct" "$ct.tmp"
-    awk -v h="$header" '
-      $0 == h { print; on = 1; done = 0; next }
-      on && /^[[:space:]]*\[/ { if (!done) print "trust_level = \"trusted\""; on = 0; done = 1 }
-      on && /^[[:space:]]*trust_level[[:space:]]*=/ { if (!done) print "trust_level = \"trusted\""; done = 1; next }
-      { print }
-      END { if (on && !done) print "trust_level = \"trusted\"" }
-    ' "$ct" > "$ct.tmp" || { rm -f "$ct.tmp"; ao_die "could not update $ct"; }
-    mv "$ct.tmp" "$ct"
-  else
-    (umask 077; printf '\n%s\ntrust_level = "trusted"\n' "$header" >> "$ct")
-  fi
+  (umask 077; printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$key" >> "$ct")
 fi
 
 if [ "$start" -eq 1 ]; then
