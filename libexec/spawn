@@ -83,8 +83,19 @@ if [ "$trust" = "true" ]; then
   folder="$ws/agents/$id/ws"
   claimed="$ws/agents/$id"
   trust_lock="$ws/.trust.lock"
-  have_lock=0
-  trap 'rmdir "$claimed" 2>/dev/null; if [ "$have_lock" = 1 ]; then ao_unlock "$trust_lock"; fi' EXIT
+  have_lock=0; in_write=0
+  had_cj=0; had_ct=0; made_cj=0; made_ct=0
+  # Undo a write in progress. Deletes only files this spawn created itself.
+  trust_restore() {
+    rm -f "$cj.tmp.$$"
+    if [ "$had_cj" = 1 ]; then mv -f "$cj.bak.$$" "$cj"
+    else rm -f "$cj.bak.$$"; if [ "$made_cj" = 1 ]; then rm -f "$cj"; fi; fi
+    if [ "$had_ct" = 1 ]; then mv -f "$ct.bak.$$" "$ct"
+    else rm -f "$ct.bak.$$"; if [ "$made_ct" = 1 ]; then rm -f "$ct"; fi; fi
+  }
+  # Any exit, including SIGTERM or Ctrl-C, undoes a write in progress, frees the
+  # claimed id and releases the lock (only if this process holds it).
+  trap 'if [ "$in_write" = 1 ]; then trust_restore; fi; rmdir "$claimed" 2>/dev/null; if [ "$have_lock" = 1 ]; then ao_unlock "$trust_lock"; fi' EXIT
   ao_lock "$trust_lock" 300
   have_lock=1
   mkdir -p "$ws/harness/claude" "$ws/harness/codex"
@@ -100,26 +111,23 @@ if [ "$trust" = "true" ]; then
     if [ -e "$f" ] && [ ! -w "$f" ]; then ao_die "$f is not writable; make it writable and spawn again"; fi
   done
   # All or nothing: back up both files; if any write fails, restore both.
-  had_cj=0; had_ct=0
+  in_write=1
   if [ -f "$cj" ]; then cp -p "$cj" "$cj.bak.$$" || ao_die "could not back up $cj"; had_cj=1; fi
-  if [ -f "$ct" ]; then cp -p "$ct" "$ct.bak.$$" || { rm -f "$cj.bak.$$"; ao_die "could not back up $ct"; }; had_ct=1; fi
-  trust_restore() {
-    rm -f "$cj.tmp.$$"
-    if [ "$had_cj" = 1 ]; then mv -f "$cj.bak.$$" "$cj"; else rm -f "$cj"; fi
-    if [ "$had_ct" = 1 ]; then mv -f "$ct.bak.$$" "$ct"; elif [ -f "$ct" ]; then rm -f "$ct"; fi
-  }
+  if [ -f "$ct" ]; then cp -p "$ct" "$ct.bak.$$" || ao_die "could not back up $ct"; had_ct=1; fi
+  if [ ! -e "$cj" ]; then made_cj=1; fi
+  if [ ! -e "$ct" ]; then made_ct=1; fi
   key="$(printf '%s' "$folder" | sed 's/\\/\\\\/g; s/"/\\"/g')"
   if ! {
-    if [ "$had_cj" = 0 ]; then (umask 077; printf '{}\n' > "$cj"); fi &&
+    if [ "$made_cj" = 1 ]; then (umask 077; printf '{}\n' > "$cj"); fi &&
     cp -p "$cj" "$cj.tmp.$$" &&
     jq --arg d "$folder" "$trust_jq" "$cj" > "$cj.tmp.$$" &&
     mv "$cj.tmp.$$" "$cj" &&
     (umask 077; printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$key" >> "$ct")
   } 2>/dev/null; then
-    trust_restore
     ao_die "could not record folder trust in $cj and $ct; both are unchanged"
   fi
   rm -f "$cj.bak.$$" "$ct.bak.$$"
+  in_write=0
   ao_unlock "$trust_lock"
   have_lock=0
   trap - EXIT

@@ -180,6 +180,12 @@ workspace's Claude (`.claude.json`) and Codex (`config.toml`) config, keeping
 everything else in those files. It is off by default; turning it on is the
 owner's decision.
 
+The two writes are all or nothing. They run under a workspace lock with both
+files backed up, and any failure or interruption (an error, Ctrl-C, SIGTERM)
+restores both and leaves no agent behind. Known limit: `kill -9` or a power loss
+in the middle of the write can leave `.claude.json.bak.<pid>` or
+`config.toml.bak.<pid>` next to the configs; restore them by hand.
+
 ## Not included yet
 
 - Tracker adapters (GitHub Issues, Jira) and item records.
