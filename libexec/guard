@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Command guard for harness PreToolUse hooks. One guard for every harness;
+# the role comes from the environment set by `agent-ops run`.
+#
+#   stdin:  hook JSON with the shell command at .tool_input.command (or .command)
+#   or:     agent-ops guard --command '<shell command>'
+#
+# Exit 0 = allow. Exit 2 = block, with the reason on stderr.
+# Fails closed: no role or no workspace means block.
+#
+# This matches text, so it catches mistakes, not a determined bypass. The real
+# limits are the GitHub App's permissions and the repository ruleset.
+set -euo pipefail
+: "${AO_HOME:?}"
+
+cmd=""; have_cmd=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --command) cmd="${2:-}"; have_cmd=1; shift 2 ;;
+    *) echo "agent-ops guard: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$have_cmd" -eq 0 ]; then
+  input="$(cat)"
+  cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // .command // empty' 2>/dev/null || true)"
+  # Not a shell tool call: nothing to check.
+  if [ -z "$cmd" ]; then exit 0; fi
+fi
+
+state="${AGENT_OPS_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-ops}"
+ws_dir=""
+if [[ "${AGENT_WORKSPACE:-}" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] && [ -f "$state/$AGENT_WORKSPACE/workspace.toml" ]; then
+  ws_dir="$state/$AGENT_WORKSPACE"
+fi
+
+mode="enforce"
+if [ -n "$ws_dir" ]; then
+  m="$(sed -n 's/^[[:space:]]*guard_mode[[:space:]]*=[[:space:]]*"\{0,1\}\([a-z]*\).*/\1/p' "$ws_dir/workspace.toml" | sed -n 1p)"
+  if [ "$m" = "warn" ]; then mode="warn"; fi
+fi
+
+record() { # record <decision> <reason>
+  if [ -n "$ws_dir" ]; then
+    jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg agent "${AGENT_ID:-}" \
+      --arg role "${AGENT_ROLE:-}" --arg decision "$1" --arg reason "$2" --arg command "$cmd" \
+      '{at:$at, agent:$agent, role:$role, decision:$decision, reason:$reason, command:$command}' \
+      >> "$ws_dir/log/guard.jsonl" 2>/dev/null || true
+  fi
+}
+
+block() { # block <reason>
+  if [ "$mode" = "warn" ]; then
+    record "would-block" "$1"
+    exit 0
+  fi
+  record "blocked" "$1"
+  echo "agent-ops guard: blocked: $1" >&2
+  exit 2
+}
+
+# Fail closed. These two are blocked even in warn mode.
+if [ -z "$ws_dir" ]; then
+  echo "agent-ops guard: blocked: AGENT_WORKSPACE is not set or unknown" >&2; exit 2
+fi
+role="${AGENT_ROLE:-}"
+case "$role" in
+  advisor|coordinator|dev) files="all $role" ;;
+  reviewer)                files="all dev reviewer" ;;
+  *) record "blocked" "no role"; echo "agent-ops guard: blocked: AGENT_ROLE is not set" >&2; exit 2 ;;
+esac
+
+# Policy lines:  <extended regex> ## <reason>
+check_file() {
+  local f="$1" line re reason
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    re="${line%% ## *}"
+    reason="${line#* ## }"
+    if printf '%s' "$cmd" | grep -Eq -- "$re"; then
+      block "$reason"
+    fi
+  done < "$f"
+}
+
+for name in $files; do
+  check_file "$AO_HOME/policy/$name.deny"
+  check_file "$ws_dir/policy/$name.deny"
+done
+
+exit 0

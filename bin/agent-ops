@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# agent-ops: entry point. Resolves the repo root and runs libexec/<command>.
+set -euo pipefail
+
+src="${BASH_SOURCE[0]}"
+while [ -h "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+AO_HOME="$(cd -P "$(dirname "$src")/.." && pwd)"
+export AO_HOME
+
+cmd="${1:-help}"
+if [ $# -gt 0 ]; then shift; fi
+
+case "$cmd" in
+  help|-h|--help)
+    cat <<'EOF'
+usage: agent-ops <command> [args]
+
+workspace
+  workspace-add <name>            create a workspace state root
+  doctor                          check dependencies and workspace health
+  status                          list agents, liveness and inbox counts
+
+agents (need AGENT_WORKSPACE)
+  spawn <role> <harness>          create an agent and start it in tmux
+                                  roles: advisor coordinator dev reviewer
+                                  options: --parent <id>  --no-start
+  attach <agent> <repo-path>      add a git worktree of a repo to an agent
+  retire <agent> [--force]        stop an agent and archive its state
+  run <agent>                     (internal) start the harness in a clean env
+
+messaging
+  lane-send <to> <type> [--body <text> | <file> | -]
+                                  options: --item <id> --reply-to <msg> --nudge
+  lane-wait [--once] [--timeout s] [--owner]
+  lane-ack <msg-id>
+
+credentials
+  login                           GitHub App device flow, once per workspace
+  token                           print a fresh user access token
+  git-credential                  git credential helper (used by agents)
+
+guard
+  guard [--command <string>]      PreToolUse hook; reads hook JSON on stdin
+EOF
+    exit 0
+    ;;
+esac
+
+if ! [[ "$cmd" =~ ^[a-z][a-z-]*$ ]]; then
+  echo "agent-ops: invalid command: $cmd" >&2
+  exit 1
+fi
+exe="$AO_HOME/libexec/$cmd"
+if [ ! -x "$exe" ]; then
+  echo "agent-ops: unknown command: $cmd (try: agent-ops help)" >&2
+  exit 1
+fi
+exec "$exe" ${1+"$@"}

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Return the next message for the calling agent.
+#
+# First line of output is one of:
+#   LANE-MESSAGE <path>   a message follows
+#   LANE-STOP <path>      a stop message follows; finish up and exit
+#   LANE-WAIT             timed out with nothing to do; call again
+#   LANE-NONE             (--once) nothing waiting
+#
+# A message moves new/ -> cur/ when delivered and stays in cur/ until
+# lane-ack. An unacknowledged message is delivered again on the next call,
+# so a crash between reading and handling loses nothing.
+. "$AO_HOME/lib/common.sh"
+
+once=0; timeout=1800; poll=2; who="${AGENT_ID:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --once)    once=1; shift ;;
+    --timeout) timeout="${2:?--timeout needs seconds}"; shift 2 ;;
+    --poll)    poll="${2:?--poll needs seconds}"; shift 2 ;;
+    --owner)   who="owner"; shift ;;
+    *)         ao_die "usage: lane-wait [--once] [--timeout <s>] [--poll <s>] [--owner]" ;;
+  esac
+done
+if [ -z "$who" ]; then ao_die "AGENT_ID is not set (use --owner to read the owner inbox)"; fi
+if ! [[ "$timeout" =~ ^[0-9]+$ ]] || ! [[ "$poll" =~ ^[0-9]+$ ]] || [ "$poll" -lt 1 ]; then
+  ao_die "--timeout and --poll take whole seconds"
+fi
+
+inbox="$(ao_inbox "$who")"
+
+deliver() { # deliver <file>
+  local f="$1" status="LANE-MESSAGE"
+  if [ "$(ao_msg_header "$f" type)" = "stop" ]; then status="LANE-STOP"; fi
+  printf '%s %s\n' "$status" "$f"
+  cat "$f"
+  exit 0
+}
+
+next() { # print the first .msg file name in a directory, if any
+  ls "$1" 2>/dev/null | grep '\.msg$' | sort | sed -n 1p || true
+}
+
+waited=0
+while :; do
+  f="$(next "$inbox/cur")"
+  if [ -n "$f" ]; then deliver "$inbox/cur/$f"; fi
+
+  f="$(next "$inbox/new")"
+  if [ -n "$f" ]; then
+    # Two waiters on one inbox: only the one whose rename succeeds delivers.
+    if mv "$inbox/new/$f" "$inbox/cur/$f" 2>/dev/null; then
+      deliver "$inbox/cur/$f"
+    fi
+    continue
+  fi
+
+  if [ "$once" -eq 1 ]; then echo "LANE-NONE"; exit 0; fi
+  if [ "$waited" -ge "$timeout" ]; then echo "LANE-WAIT"; exit 0; fi
+  sleep "$poll"
+  waited=$((waited + poll))
+done

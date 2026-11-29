@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Create a workspace state root. The only command that creates a workspace.
+. "$AO_HOME/lib/common.sh"
+
+name="${1:-}"
+if [ -z "$name" ] || ! ao_valid_id "$name"; then
+  ao_die "usage: agent-ops workspace-add <name>   (lowercase letters, digits, dashes)"
+fi
+
+d="$AO_STATE/$name"
+if [ -e "$d" ]; then ao_die "workspace already exists: $d"; fi
+
+mkdir -p "$d/agents" "$d/items" "$d/artifacts" "$d/log" "$d/_archive" "$d/policy" \
+  "$d/harness/claude" "$d/harness/codex" "$d/harness/gh" \
+  "$d/memory/rules" "$d/memory/facts" "$d/memory/handoff" \
+  "$d/owner/inbox/tmp" "$d/owner/inbox/new" "$d/owner/inbox/cur" "$d/owner/inbox/done"
+chmod 700 "$d"
+
+sed -e "s/__NAME__/$name/" -e "s/__PERSON__/${USER:-me}/" \
+  "$AO_HOME/templates/workspace.toml" > "$d/workspace.toml"
+
+printf '# Goals\n\nOwner-only. Every item should cite one of these.\n' > "$d/goals.md"
+
+if command -v git >/dev/null 2>&1; then
+  git init -q "$d/memory" 2>/dev/null || ao_warn "could not git-init the memory folder"
+fi
+
+printf '%s\n' "$d"
+ao_warn "created workspace '$name'. Next: edit workspace.toml, then: export AGENT_WORKSPACE=$name"

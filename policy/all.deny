@@ -1,0 +1,11 @@
+# Applies to every role. Format:  <extended regex> ## <reason>
+# POSIX character classes only, so it behaves the same with BSD and GNU grep.
+gh[[:space:]]+auth([[:space:]]|$) ## GitHub login is managed by agent-ops
+(^|[^[:alnum:]_])(GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_CONFIG_GLOBAL|GIT_SSH_COMMAND|SSH_AUTH_SOCK)= ## agent credentials and git config must not be overridden
+\.ssh(/|[[:space:]]|$) ## SSH keys are off limits
+security[[:space:]]+(find|dump|export|unlock|add|delete)- ## the Keychain is off limits
+credential-osxkeychain|git[[:space:]]+credential[[:space:]]+(fill|approve|reject) ## credential helpers are off limits
+\.git-credentials|\.netrc ## stored credentials are off limits
+agent-ops[[:space:]]+(login|token) ## tokens are handed out by the gh and git wrappers only
+(^|[[:space:]])--admin([[:space:]]|$) ## admin overrides are never allowed
+git[[:space:]]+push[^|;&]*[[:space:]](--force|-f)([[:space:]]|$) ## no force push; use --force-with-lease on your own branch

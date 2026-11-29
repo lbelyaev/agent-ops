@@ -1,0 +1,4 @@
+# Coordinator. It routes work and gives formal reviews; it does not write features.
+# The rules in all.deny already apply. Add workspace-specific rules in
+# <workspace>/policy/coordinator.deny.
+git[[:space:]]+push[^|;&]*[[:space:]:](main|master)([[:space:]]|$) ## nothing is pushed straight to the default branch

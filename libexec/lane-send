@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Deliver one message into an inbox. The sender is taken from the environment,
+# never from an argument. Write to tmp/, then rename into new/ (atomic).
+#
+# The body comes from --body, a file, or stdin when "-" is given. Stdin is
+# never read implicitly: a harness often leaves it open, which would hang.
+. "$AO_HOME/lib/common.sh"
+ao_need jq
+
+to=""; type=""; item=""; reply=""; nudge=0; src=""; body=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --item)     item="${2:?--item needs a value}"; shift 2 ;;
+    --reply-to) reply="${2:?--reply-to needs a message id}"; shift 2 ;;
+    --body)     body="${2:?--body needs text}"; shift 2 ;;
+    --nudge)    nudge=1; shift ;;
+    -)          src="-"; shift ;;
+    -*)         ao_die "unknown option: $1" ;;
+    *)
+      if [ -z "$to" ]; then to="$1"
+      elif [ -z "$type" ]; then type="$1"
+      elif [ -z "$src" ]; then src="$1"
+      else ao_die "too many arguments"
+      fi
+      shift ;;
+  esac
+done
+
+usage="usage: lane-send <to> <type> [--item <id>] [--reply-to <msg>] [--nudge] [--body <text> | <file> | -]"
+if [ -z "$to" ] || [ -z "$type" ]; then ao_die "$usage"; fi
+if ! ao_in_list "$type" "$AO_MSG_TYPES"; then
+  ao_die "unknown message type: $type   (types: $AO_MSG_TYPES)"
+fi
+
+ws="$(ao_ws)"
+from="${AGENT_ID:-owner}"
+if [ "$from" != "owner" ]; then ao_agent_dir "$from" >/dev/null; fi
+if [ "$to" = "$from" ]; then ao_die "cannot send a message to yourself"; fi
+inbox="$(ao_inbox "$to")"
+
+# Routing: an agent may message only its parent and its children.
+if [ "$from" != "owner" ]; then
+  my_parent="$(ao_ident "$from" .parent)"
+  ok=0
+  if [ "$to" = "$my_parent" ]; then ok=1; fi
+  if [ "$ok" -eq 0 ] && [ "$to" != "owner" ]; then
+    if [ "$(ao_ident "$to" .parent)" = "$from" ]; then ok=1; fi
+  fi
+  if [ "$ok" -eq 0 ]; then
+    ao_die "$from may not message $to (only its parent '$my_parent' and its own children)"
+  fi
+fi
+
+id="$(ao_uuid)"
+tmp="$inbox/tmp/$id.msg"
+{
+  printf 'id: %s\n' "$id"
+  printf 'from: %s\n' "$from"
+  printf 'to: %s\n' "$to"
+  printf 'type: %s\n' "$type"
+  if [ -n "$item" ]; then printf 'item: %s\n' "$item"; fi
+  if [ -n "$reply" ]; then printf 'reply-to: %s\n' "$reply"; fi
+  printf 'created: %s\n' "$(ao_now)"
+  printf '\n'
+  if [ "$src" = "-" ]; then
+    cat
+  elif [ -n "$src" ]; then
+    if [ ! -f "$src" ]; then rm -f "$tmp"; ao_die "no such file: $src"; fi
+    cat "$src"
+  elif [ -n "$body" ]; then
+    printf '%s\n' "$body"
+  fi
+} > "$tmp"
+
+# Per-inbox sequence number gives a total order that does not depend on clocks.
+ao_lock "$inbox/.lock"
+seq=0
+if [ -f "$inbox/.seq" ]; then seq="$(cat "$inbox/.seq")"; fi
+seq=$((seq + 1))
+printf '%s\n' "$seq" > "$inbox/.seq"
+mv "$tmp" "$inbox/new/$(printf '%08d' "$seq")-$id.msg"
+ao_unlock "$inbox/.lock"
+
+jq -nc --arg id "$id" --arg from "$from" --arg to "$to" --arg type "$type" \
+  --arg item "$item" --arg reply "$reply" --arg at "$(ao_now)" \
+  '{at:$at, id:$id, from:$from, to:$to, type:$type, item:$item, reply_to:$reply}' \
+  >> "$ws/log/messages.jsonl"
+
+# A nudge only wakes an idle agent. It never carries the message.
+if [ "$nudge" -eq 1 ] && [ "$to" != "owner" ] && ao_tmux_alive "$to"; then
+  ao_tmux send-keys -t "=$to:" "You have a new message. Run: lane-wait --once" Enter 2>/dev/null || true
+fi
+
+printf '%s\n' "$id"

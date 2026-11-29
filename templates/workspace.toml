@@ -1,0 +1,34 @@
+# agent-ops workspace config.
+# Flat "key = value" lines only, one key per line. Values may be quoted.
+
+name = "__NAME__"
+
+# Used in branch names: agent/<person>/<agent-id>/<ticket>
+person = "__PERSON__"
+
+# Commits made by agents use this address. Use your GitHub noreply address.
+git_email = ""
+
+# Maximum number of dev + reviewer agents alive at once.
+lane_cap = 3
+
+# warn: log what would be blocked. enforce: block it. Start with warn.
+guard_mode = "warn"
+
+# auto: macOS Keychain when available, otherwise permission-restricted files.
+# Values: auto | keychain | file
+secret_store = "auto"
+
+# Client ID of the GitHub App that agents act through (device flow).
+github_app_client_id = ""
+
+# Comma-separated GitHub orgs that belong to this workspace.
+github_orgs = ""
+
+# Command used to start each harness. Add your own: harness_<name> = "<command>"
+harness_claude = "claude"
+harness_codex = "codex"
+
+# Comma-separated names of environment variables to pass into agents.
+# Everything else from your shell is dropped.
+env_pass = ""

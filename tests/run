@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Plain bash tests. No network and no real harness: agents use `sh`, and a fake
+# curl stands in for GitHub. Run: tests/run
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/.." && pwd)"
+work="$here/.work"
+mkdir -p "$work"
+state="$(mktemp -d "$work/state.XXXXXX")"
+fake="$(mktemp -d "$work/fakebin.XXXXXX")"
+
+export AGENT_OPS_STATE="$state"
+export PATH="$repo/bin:$PATH"
+unset AGENT_WORKSPACE AGENT_ID AGENT_ROLE AGENT_PARENT XDG_STATE_HOME
+
+trap 'rm -rf "$state" "$fake" "$work"/src-repo.*' EXIT
+
+pass=0; fail=0
+ok()  { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
+no()  { fail=$((fail + 1)); printf '  FAIL  %s\n' "$1"; }
+t()   { # t <description> <command...>   expects success
+  local d="$1"; shift
+  if "$@" >/dev/null 2>&1; then ok "$d"; else no "$d"; fi
+}
+tn()  { # tn <description> <command...>  expects failure
+  local d="$1"; shift
+  if "$@" >/dev/null 2>&1; then no "$d"; else ok "$d"; fi
+}
+eq()  { # eq <description> <expected> <actual>
+  if [ "$2" = "$3" ]; then ok "$1"; else no "$1 (expected '$2', got '$3')"; fi
+}
+
+echo "workspace"
+tn "rejects a flag as a workspace name" agent-ops workspace-add --help-me
+tn "rejects a number as a workspace name" agent-ops workspace-add 1800
+t  "creates a workspace" agent-ops workspace-add demo
+tn "refuses to create it twice" agent-ops workspace-add demo
+eq "creates nothing for rejected names" "demo" "$(ls "$state" | tr '\n' ' ' | sed 's/ $//')"
+tn "commands fail without AGENT_WORKSPACE" agent-ops status
+
+export AGENT_WORKSPACE=demo
+ws="$state/demo"
+cat >> "$ws/workspace.toml" <<'EOF'
+harness_sh = "sleep 300"
+secret_store = "file"
+github_app_client_id = "Iv1.test"
+EOF
+# The appended keys come after the template's, so make them win.
+sed -i.bak -e '/^secret_store = "auto"/d' -e '/^github_app_client_id = ""/d' "$ws/workspace.toml"
+sed -i.bak 's/^guard_mode = "warn"/guard_mode = "enforce"/' "$ws/workspace.toml"
+
+echo "spawn"
+tn "rejects an unknown role" agent-ops spawn boss sh --no-start
+tn "rejects a flag as a harness" agent-ops spawn dev --once --no-start
+tn "rejects an unconfigured harness" agent-ops spawn dev nope --no-start
+coord="$(agent-ops spawn coordinator sh --no-start 2>/dev/null)"
+eq "mints a coordinator id" "coordinator-sh-1" "$coord"
+tn "allows only one coordinator" agent-ops spawn coordinator sh --no-start
+dev1="$(agent-ops spawn dev sh --parent "$coord" --no-start 2>/dev/null)"
+dev2="$(agent-ops spawn dev sh --parent "$coord" --no-start 2>/dev/null)"
+rev1="$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
+eq "numbers agents per role and harness" "dev-sh-1 dev-sh-2 reviewer-sh-1" "$dev1 $dev2 $rev1"
+tn "enforces the lane cap" agent-ops spawn dev sh --parent "$coord" --no-start
+eq "records the parent" "$coord" "$(jq -r .parent "$ws/agents/$dev1/identity.json")"
+t  "writes a mandate" test -s "$ws/agents/$dev1/mandate.md"
+t  "writes the identity file for the harness" grep -q "You are \`$dev1\`" "$ws/agents/$dev1/ws/AGENTS.md"
+eq "sets the git author to the agent id" "$dev1" "$(git config -f "$ws/agents/$dev1/gitconfig" user.name)"
+eq "rewrites SSH remotes to HTTPS" "2" "$(git config -f "$ws/agents/$dev1/gitconfig" --get-all url.https://github.com/.insteadOf | wc -l | tr -d ' ')"
+eq "no stray agent folders" "4" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
+
+echo "messaging"
+m1="$(echo "do the first thing" | AGENT_ID="$coord" lane-send "$dev1" item --item T-1 - 2>/dev/null)"
+m2="$(AGENT_ID="$coord" lane-send "$dev1" item --item T-2 --body "do the second thing" 2>/dev/null)"
+t  "returns a message id" test -n "$m1"
+tn "rejects an unknown type" env AGENT_ID="$coord" lane-send "$dev1" shout
+tn "rejects an unknown recipient" env AGENT_ID="$coord" lane-send nobody-sh-9 note
+tn "rejects a flag as recipient" env AGENT_ID="$coord" lane-send --help note
+tn "a dev agent cannot message another dev agent" env AGENT_ID="$dev1" lane-send "$dev2" note
+tn "a dev agent cannot message the owner" env AGENT_ID="$dev1" lane-send owner note
+t  "a dev agent can message its parent" env AGENT_ID="$dev1" lane-send "$coord" note
+out="$(AGENT_ID="$dev1" lane-wait --once 2>/dev/null)"
+eq "delivers the oldest message first" "do the first thing" "$(printf '%s\n' "$out" | tail -n 1)"
+eq "stamps the sender from the environment" "from: $coord" "$(printf '%s\n' "$out" | sed -n '3p')"
+out2="$(AGENT_ID="$dev1" lane-wait --once 2>/dev/null)"
+eq "redelivers until acknowledged" "do the first thing" "$(printf '%s\n' "$out2" | tail -n 1)"
+tn "cannot ack a message that was not delivered" env AGENT_ID="$dev1" lane-ack "$m2"
+t  "acks a delivered message" env AGENT_ID="$dev1" lane-ack "$m1"
+t  "ack is repeatable" env AGENT_ID="$dev1" lane-ack "$m1"
+out3="$(AGENT_ID="$dev1" lane-wait --once 2>/dev/null)"
+eq "then delivers the next one" "do the second thing" "$(printf '%s\n' "$out3" | tail -n 1)"
+AGENT_ID="$dev1" lane-ack "$m2" >/dev/null 2>&1
+eq "reports an empty inbox" "LANE-NONE" "$(AGENT_ID="$dev1" lane-wait --once 2>/dev/null)"
+eq "times out with LANE-WAIT" "LANE-WAIT" "$(AGENT_ID="$dev1" lane-wait --timeout 1 --poll 1 2>/dev/null)"
+AGENT_ID="$coord" lane-send "$dev1" stop >/dev/null 2>&1
+eq "a stop message returns LANE-STOP" "LANE-STOP" "$(AGENT_ID="$dev1" lane-wait --once 2>/dev/null | sed -n '1p' | cut -d' ' -f1)"
+AGENT_ID="$coord" lane-send owner question --body "need a decision" >/dev/null 2>&1
+eq "the owner has an inbox" "need a decision" "$(lane-wait --once --owner 2>/dev/null | tail -n 1)"
+eq "every send is logged" "5" "$(wc -l < "$ws/log/messages.jsonl" | tr -d ' ')"
+eq "nothing is left half-written" "0" "$(find "$ws" -path '*/inbox/tmp/*' -type f | wc -l | tr -d ' ')"
+
+echo "ordering under concurrent sends"
+i=0
+while [ "$i" -lt 20 ]; do
+  ( AGENT_ID="$coord" lane-send "$dev2" note --body "n$i" >/dev/null 2>&1 ) &
+  i=$((i + 1))
+done
+wait
+eq "all 20 arrive" "20" "$(ls "$ws/agents/$dev2/inbox/new" | wc -l | tr -d ' ')"
+eq "sequence numbers are unique" "20" "$(ls "$ws/agents/$dev2/inbox/new" | cut -d- -f1 | sort -u | wc -l | tr -d ' ')"
+
+echo "guard"
+g()  { AGENT_ROLE="$1" agent-ops guard --command "$2"; }
+t  "dev may open a pull request" g dev "gh pr create --fill"
+t  "dev may push its own branch" g dev "git push origin agent/me/dev-sh-1/T-1"
+t  "dev may use --force-with-lease" g dev "git push --force-with-lease origin agent/me/dev-sh-1/T-1"
+tn "dev may not merge" g dev "gh pr merge 12 --squash"
+tn "dev may not merge after a cd" g dev "cd repo && gh pr merge 12"
+tn "dev may not approve" g dev "gh pr review 12 --approve"
+tn "dev may not dispatch a workflow" g dev "gh workflow run deploy.yml -f commit_sha=abc"
+tn "dev may not push to main" g dev "git push origin main"
+tn "dev may not push to main by refspec" g dev "git push origin HEAD:main"
+tn "dev may not force push" g dev "git push -f origin x"
+tn "dev may not merge through the API" g dev "gh api -X PUT repos/o/r/pulls/3/merge"
+tn "dev may not edit comments" g dev "gh pr comment 3 --edit-last -b hi"
+tn "nobody may read SSH keys" g dev "cat ~/.ssh/id_ed25519"
+tn "nobody may override the token" g coordinator "GH_TOKEN=abc gh pr list"
+tn "nobody may run gh auth" g coordinator "gh auth token"
+tn "nobody may print the token" g dev "agent-ops token"
+tn "nobody may use --admin" g coordinator "gh pr merge 3 --admin"
+t  "coordinator may merge" g coordinator "gh pr merge 3 --squash"
+t  "coordinator may approve" g coordinator "gh pr review 3 --approve"
+t  "reviewer may comment" g reviewer "gh pr comment 3 -b looks-good"
+tn "reviewer may not commit" g reviewer "git commit -am x"
+tn "reviewer may not push" g reviewer "git push origin x"
+tn "reviewer may not merge" g reviewer "gh pr merge 3"
+t  "advisor may read" g advisor "gh pr view 3"
+tn "advisor may not comment" g advisor "gh pr comment 3 -b hi"
+tn "advisor may not write through the API" g advisor "gh api -X POST repos/o/r/issues -f title=x"
+tn "fails closed without a role" agent-ops guard --command "ls"
+tn "fails closed without a workspace" env -u AGENT_WORKSPACE AGENT_ROLE=dev agent-ops guard --command "ls"
+t  "reads hook JSON on stdin" sh -c "echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}' | AGENT_ROLE=dev agent-ops guard"
+tn "blocks from hook JSON on stdin" sh -c "echo '{\"tool_input\":{\"command\":\"gh pr merge 1\"}}' | AGENT_ROLE=dev agent-ops guard"
+t  "ignores non-shell tool calls" sh -c "echo '{\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"x\"}}' | AGENT_ROLE=dev agent-ops guard"
+echo 'rm[[:space:]]+-rf ## workspace rule: no recursive delete' > "$ws/policy/all.deny"
+tn "applies workspace policy files" g dev "rm -rf build"
+sed -i.bak 's/^guard_mode = "enforce"/guard_mode = "warn"/' "$ws/workspace.toml"
+t  "warn mode lets a blocked command through" g dev "gh pr merge 12"
+eq "and logs it" "would-block" "$(tail -n 1 "$ws/log/guard.jsonl" | jq -r .decision)"
+sed -i.bak 's/^guard_mode = "warn"/guard_mode = "enforce"/' "$ws/workspace.toml"
+
+echo "token"
+cat > "$fake/curl" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$fake/curl.log"
+case "\$*" in
+  *grant_type=refresh_token*) echo '{"access_token":"ghu_new","refresh_token":"ghr_new","expires_in":28800}' ;;
+  *) echo '{"error":"unexpected"}' ;;
+esac
+EOF
+chmod +x "$fake/curl"
+tn "fails when not logged in" agent-ops token
+mkdir -p "$ws/secrets"
+now="$(date +%s)"
+printf '{"access_token":"ghu_fresh","refresh_token":"ghr_a","expires_at":%s}' "$((now + 7200))" > "$ws/secrets/github-user-token"
+eq "returns a token that is still valid" "ghu_fresh" "$(PATH="$fake:$PATH" agent-ops token 2>/dev/null)"
+t  "and does not call GitHub for it" test ! -f "$fake/curl.log"
+printf '{"access_token":"ghu_old","refresh_token":"ghr_a","expires_at":%s}' "$((now + 60))" > "$ws/secrets/github-user-token"
+eq "refreshes a token that is about to expire" "ghu_new" "$(PATH="$fake:$PATH" agent-ops token 2>/dev/null)"
+eq "stores the rotated refresh token" "ghr_new" "$(jq -r .refresh_token "$ws/secrets/github-user-token")"
+t  "sends the old refresh token" grep -q "refresh_token=ghr_a" "$fake/curl.log"
+t  "sends the client id" grep -q "client_id=Iv1.test" "$fake/curl.log"
+eq "concurrent callers refresh once" "1" "$(
+  printf '{"access_token":"ghu_old","refresh_token":"ghr_b","expires_at":%s}' "$((now + 60))" > "$ws/secrets/github-user-token"
+  : > "$fake/curl.log"
+  for n in 1 2 3 4 5; do ( PATH="$fake:$PATH" agent-ops token >/dev/null 2>&1 ) & done
+  wait
+  wc -l < "$fake/curl.log" | tr -d ' ')"
+eq "secret files are private" "600" "$(stat -c %a "$ws/secrets/github-user-token" 2>/dev/null || stat -f %Lp "$ws/secrets/github-user-token")"
+cred="$(printf 'protocol=https\nhost=github.com\n\n' | PATH="$fake:$PATH" agent-ops git-credential get 2>/dev/null | tr '\n' ' ')"
+eq "git credential helper answers for github.com" "username=x-access-token password=ghu_new " "$cred"
+eq "and stays silent for other hosts" "" "$(printf 'protocol=https\nhost=example.com\n\n' | agent-ops git-credential get 2>/dev/null)"
+tn "login refuses to run as an agent" env AGENT_ID="$dev1" agent-ops login
+cat > "$fake/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  */login/device/code)
+    echo '{"device_code":"dc","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","interval":1,"expires_in":60}' ;;
+  *device_code=dc*)
+    if [ -f "$fake/polled" ]; then
+      echo '{"access_token":"ghu_login","refresh_token":"ghr_login","expires_in":28800}'
+    else
+      : > "$fake/polled"; echo '{"error":"authorization_pending"}'
+    fi ;;
+esac
+EOF
+t  "device-flow login completes after a pending poll" env PATH="$fake:$PATH" agent-ops login
+eq "and stores the new token" "ghu_login" "$(agent-ops token 2>/dev/null)"
+
+echo "attach and retire"
+src="$work/src-repo.$$"
+git init -q "$src" && git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+wt="$(agent-ops attach "$dev2" "$src" 2>/dev/null)"
+t  "attaches a worktree" test -d "$wt"
+eq "records it in the identity" "1" "$(jq '.repos | length' "$ws/agents/$dev2/identity.json")"
+tn "refuses to retire with unhandled messages" agent-ops retire "$dev2"
+t  "retires with --force" agent-ops retire "$dev2" --force
+t  "moves the agent to the archive" sh -c "ls '$ws/_archive' | grep -q -- '-$dev2\$'"
+tn "the agent is gone from agents/" test -d "$ws/agents/$dev2"
+tn "the worktree is removed" test -d "$wt"
+again="$(agent-ops spawn dev sh --parent "$coord" --no-start 2>/dev/null)"
+eq "never reuses a retired id" "dev-sh-3" "$again"
+
+if command -v tmux >/dev/null 2>&1; then
+  echo "tmux"
+  agent-ops retire "$again" >/dev/null 2>&1
+  live="$(GH_TOKEN=leak GITHUB_TOKEN=leak SSH_AUTH_SOCK=/tmp/leak agent-ops spawn dev sh --parent "$coord" 2>/dev/null)"
+  sleep 1
+  t  "starts the agent in the workspace's tmux server" tmux -L ao-demo has-session -t "=$live"
+  envs="$(tr '\0' '\n' < "/proc/$(tmux -L ao-demo list-panes -t "=$live" -F '#{pane_pid}' 2>/dev/null)/environ" 2>/dev/null || true)"
+  if [ -n "$envs" ]; then
+    eq "the agent sees its id" "AGENT_ID=$live" "$(printf '%s\n' "$envs" | grep '^AGENT_ID=')"
+    eq "the agent sees its role" "AGENT_ROLE=dev" "$(printf '%s\n' "$envs" | grep '^AGENT_ROLE=')"
+    eq "the owner's tokens do not come along" "" "$(printf '%s\n' "$envs" | grep -E '^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=' || true)"
+    t  "git is pointed at the agent's config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GIT_CONFIG_GLOBAL=.*/agents/$live/gitconfig\$'" _ "$envs"
+  fi
+  t  "doctor passes" agent-ops doctor
+  t  "retire stops the session" agent-ops retire "$live"
+  tn "the session is gone" tmux -L ao-demo has-session -t "=$live"
+  tmux -L ao-demo kill-server >/dev/null 2>&1 || true
+fi
+
+echo
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]

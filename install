@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Check dependencies and print the one line to add to your shell profile.
+# Changes nothing outside this repository except creating the state root.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+chmod +x "$here"/bin/* "$here"/libexec/* "$here"/shims/* "$here"/tests/run 2>/dev/null || true
+state="${AGENT_OPS_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-ops}"
+mkdir -p "$state"
+"$here/bin/agent-ops" doctor || true
+cat <<MSG
+
+Add this to your shell profile:
+
+  export PATH="$here/bin:\$PATH"
+
+Then:
+
+  agent-ops workspace-add <name>
+  export AGENT_WORKSPACE=<name>
+  \$EDITOR "$state/<name>/workspace.toml"
+  agent-ops login
+  agent-ops spawn coordinator claude
+MSG

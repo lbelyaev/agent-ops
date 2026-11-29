@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Stop an agent and move its state into the workspace archive.
+# The only command that removes an agent folder from agents/.
+. "$AO_HOME/lib/common.sh"
+ao_need jq
+
+id=""; force=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --force) force=1; shift ;;
+    -*)      ao_die "unknown option: $1" ;;
+    *)       if [ -z "$id" ]; then id="$1"; else ao_die "too many arguments"; fi; shift ;;
+  esac
+done
+if [ -z "$id" ]; then ao_die "usage: agent-ops retire <agent> [--force]"; fi
+
+dir="$(ao_agent_dir "$id")"
+ws="$(ao_ws)"
+
+pending="$(ls "$dir/inbox/new" "$dir/inbox/cur" 2>/dev/null | grep -c '\.msg$' || true)"
+if [ "$pending" -gt 0 ] && [ "$force" -eq 0 ]; then
+  ao_die "$id has $pending unhandled message(s). Use --force to retire anyway."
+fi
+
+# Remove worktrees first, so a dirty one stops the retire before anything moves.
+count="$(jq '.repos | length' "$dir/identity.json")"
+i=0
+while [ "$i" -lt "$count" ]; do
+  repo="$(jq -r ".repos[$i].repo" "$dir/identity.json")"
+  path="$(jq -r ".repos[$i].path" "$dir/identity.json")"
+  if [ -d "$path" ]; then
+    if [ "$force" -eq 1 ]; then
+      git -C "$repo" worktree remove --force "$path" >&2 || ao_die "could not remove worktree $path"
+    else
+      git -C "$repo" worktree remove "$path" >&2 \
+        || ao_die "worktree $path has uncommitted changes. Commit them or use --force."
+    fi
+  fi
+  i=$((i + 1))
+done
+
+if ao_tmux_alive "$id"; then
+  ao_tmux kill-session -t "=$id" 2>/dev/null || true
+fi
+
+dest="$ws/_archive/$(date -u +%Y%m%dT%H%M%SZ)-$id"
+mv "$dir" "$dest"
+printf '%s\n' "$dest"

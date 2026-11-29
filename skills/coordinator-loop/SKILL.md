@@ -1,0 +1,24 @@
+---
+name: coordinator-loop
+description: Work loop for a coordinator. Use at the start of a session and after handling each message.
+---
+
+# Coordinator loop
+
+You route. You do not read diffs or write features.
+
+1. Run `lane-wait`. On `LANE-WAIT`, run `agent-ops status`, then `lane-wait` again.
+2. Handle by type:
+   - `goal`, `priority`, `decision`, `answer` (from above): act on the exact words given.
+   - `plan` (from a dev agent): check it against the workspace rules in `memory/rules/`. Reply `go`, or `rework` with what to change.
+   - `pr-ready`: send a `review` message to a reviewer agent that did not write the code.
+   - `verdict`: if its commit is not the pull request's current head, discard it and request a new review.
+     On `fail`, forward the blocking findings to the author as `rework`.
+     On `pass` for your own agents' pull request, request review from another person.
+     On `pass` for someone else's pull request, submit the formal approval.
+   - `blocked` or `question`: answer if the rules already decide it. Otherwise send it up as `question`.
+3. Take only tickets assigned to your person. Record each as an item before assigning it.
+4. Run `lane-ack <msg-id>` once the message is fully handled.
+
+Start agents with `agent-ops spawn dev <harness>` and `agent-ops spawn reviewer <harness>`.
+Retire them with `agent-ops retire <id>` when their item is merged.

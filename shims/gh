@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Put first on PATH for agents only (agent-ops run does this). Runs the real
+# gh with the workspace's GitHub App user token, fetched fresh on each call.
+set -euo pipefail
+
+self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+real=""
+old_ifs="$IFS"; IFS=':'
+for p in $PATH; do
+  if [ "$p" = "$self_dir" ] || [ -z "$p" ]; then continue; fi
+  if [ -x "$p/gh" ]; then real="$p/gh"; break; fi
+done
+IFS="$old_ifs"
+
+if [ -z "$real" ]; then
+  echo "agent-ops: the GitHub CLI (gh) is not installed" >&2
+  exit 127
+fi
+
+if [ -n "${AGENT_ID:-}" ]; then
+  tok="$("$self_dir/../bin/agent-ops" token)" || exit 1
+  GH_TOKEN="$tok" exec "$real" ${1+"$@"}
+fi
+exec "$real" ${1+"$@"}

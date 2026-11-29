@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# One line per agent: id, role, whether its tmux session is alive, inbox counts.
+. "$AO_HOME/lib/common.sh"
+ao_need jq
+
+ws="$(ao_ws)"
+
+count() { ls "$1" 2>/dev/null | grep -c '\.msg$' || true; }
+
+printf '%-28s %-12s %-6s %5s %5s  %s\n' AGENT ROLE ALIVE NEW CUR PARENT
+for f in "$ws"/agents/*/identity.json; do
+  [ -f "$f" ] || continue
+  d="$(dirname "$f")"
+  id="$(jq -r .id "$f")"
+  alive="no"
+  if ao_tmux_alive "$id"; then alive="yes"; fi
+  printf '%-28s %-12s %-6s %5s %5s  %s\n' "$id" "$(jq -r .role "$f")" "$alive" \
+    "$(count "$d/inbox/new")" "$(count "$d/inbox/cur")" "$(jq -r .parent "$f")"
+done
+printf '%-28s %-12s %-6s %5s %5s\n' owner - - \
+  "$(count "$ws/owner/inbox/new")" "$(count "$ws/owner/inbox/cur")"

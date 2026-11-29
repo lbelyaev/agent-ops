@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Create an agent: mint its id, write its identity and mandate, start it in tmux.
+# The only command that creates an agent folder.
+. "$AO_HOME/lib/common.sh"
+ao_need jq
+ao_need git
+
+role=""; harness=""; parent="${AGENT_ID:-}"; start=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --parent)   parent="${2:?--parent needs an agent id}"; shift 2 ;;
+    --no-start) start=0; shift ;;
+    -*)         ao_die "unknown option: $1" ;;
+    *)
+      if [ -z "$role" ]; then role="$1"
+      elif [ -z "$harness" ]; then harness="$1"
+      else ao_die "too many arguments"
+      fi
+      shift ;;
+  esac
+done
+
+if ! ao_in_list "$role" "$AO_ROLES"; then
+  ao_die "usage: agent-ops spawn <role> <harness> [--parent <id>] [--no-start]   roles: $AO_ROLES"
+fi
+if ! [[ "$harness" =~ ^[a-z][a-z0-9]*$ ]]; then
+  ao_die "invalid harness name: '$harness' (letters and digits only)"
+fi
+
+ws="$(ao_ws)"
+hcmd="$(ao_conf "harness_$harness")"
+if [ -z "$hcmd" ]; then ao_die "no harness_$harness entry in $ws/workspace.toml"; fi
+
+if [ -z "$parent" ]; then
+  parent="owner"
+else
+  ao_agent_dir "$parent" >/dev/null
+fi
+
+# Capacity and uniqueness rules.
+lanes=0; same_role=0
+for f in "$ws"/agents/*/identity.json; do
+  [ -f "$f" ] || continue
+  r="$(jq -r .role "$f")"
+  case "$r" in dev|reviewer) lanes=$((lanes + 1)) ;; esac
+  if [ "$r" = "$role" ]; then same_role=$((same_role + 1)); fi
+done
+case "$role" in
+  dev|reviewer)
+    cap="$(ao_conf lane_cap 3)"
+    if [ "$lanes" -ge "$cap" ]; then
+      ao_die "lane cap reached ($lanes of $cap). Retire an agent first."
+    fi ;;
+  coordinator|advisor)
+    if [ "$same_role" -gt 0 ]; then
+      ao_die "this workspace already has a $role"
+    fi ;;
+esac
+
+# Mint an id that has never been used, including by retired agents.
+n=1
+while :; do
+  id="$role-$harness-$n"
+  used=0
+  for a in "$ws"/_archive/*Z-"$id"; do
+    if [ -e "$a" ]; then used=1; fi
+  done
+  if [ "$used" -eq 0 ] && mkdir "$ws/agents/$id" 2>/dev/null; then break; fi
+  n=$((n + 1))
+  if [ "$n" -gt 9999 ]; then ao_die "could not mint an agent id"; fi
+done
+
+dir="$ws/agents/$id"
+mkdir -p "$dir/inbox/tmp" "$dir/inbox/new" "$dir/inbox/cur" "$dir/inbox/done" \
+  "$dir/queue" "$dir/log" "$dir/ws"
+
+person="$(ao_conf person "${USER:-me}")"
+email="$(ao_conf git_email)"
+if [ -z "$email" ]; then email="$person@users.noreply.github.com"; fi
+
+mem_commit=""
+if [ -d "$ws/memory/.git" ]; then
+  mem_commit="$(git -C "$ws/memory" rev-parse --quiet --verify HEAD 2>/dev/null || true)"
+fi
+
+jq -n \
+  --arg id "$id" --arg role "$role" --arg harness "$harness" --arg parent "$parent" \
+  --arg workspace "$AGENT_WORKSPACE" --arg person "$person" --arg created "$(ao_now)" \
+  --arg memory_commit "$mem_commit" \
+  '{id:$id, role:$role, harness:$harness, parent:$parent, workspace:$workspace,
+    person:$person, created:$created, memory_commit:$memory_commit,
+    item:null, repos:[]}' > "$dir/identity.json.tmp"
+mv "$dir/identity.json.tmp" "$dir/identity.json"
+
+cp "$AO_HOME/templates/mandates/$role.md" "$dir/mandate.md"
+
+# Per-agent git config: identity, credential helper, and SSH remotes rewritten to HTTPS.
+gc="$dir/gitconfig"
+git config -f "$gc" user.name "$id"
+git config -f "$gc" user.email "$email"
+git config -f "$gc" --add credential.helper ""
+git config -f "$gc" --add credential.helper "!'$AO_HOME/bin/agent-ops' git-credential"
+git config -f "$gc" --add "url.https://github.com/.insteadOf" "git@github.com:"
+git config -f "$gc" --add "url.https://github.com/.insteadOf" "ssh://git@github.com/"
+
+# What the harness reads on start. Lives in the agent's folder, never in a repo.
+{
+  printf '# Identity\n\n'
+  printf 'You are `%s`, a %s agent in workspace `%s`, working for %s.\n' "$id" "$role" "$AGENT_WORKSPACE" "$person"
+  printf 'Your parent is `%s`.\n\n' "$parent"
+  printf '# Mandate\n\n'
+  cat "$dir/mandate.md"
+  printf '\n# Messaging\n\n'
+  printf -- '- `lane-wait` returns your next message. A message is redelivered until you acknowledge it.\n'
+  printf -- '- `lane-ack <msg-id>` marks a message handled.\n'
+  printf -- '- `lane-send <to> <type> --body "<text>"` sends a message (or give a file, or `-` to read stdin). You can only message your parent and your children.\n'
+  printf -- '- Message types: %s\n' "$AO_MSG_TYPES"
+} > "$dir/ws/AGENTS.md"
+cp "$dir/ws/AGENTS.md" "$dir/ws/CLAUDE.md"
+
+if [ "$start" -eq 1 ]; then
+  ao_need tmux
+  launch="$(printf 'env AGENT_WORKSPACE=%q AGENT_OPS_STATE=%q %q run %q' \
+    "$AGENT_WORKSPACE" "$AO_STATE" "$AO_HOME/bin/agent-ops" "$id")"
+  if ! ao_tmux new-session -d -s "$id" -c "$dir/ws" "$launch"; then
+    ao_warn "created $id but could not start its tmux session"
+  fi
+fi
+
+printf '%s\n' "$id"

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Give an agent a git worktree of a repo. The worktree starts detached; the
+# agent creates one branch per item: agent/<person>/<agent-id>/<ticket>.
+. "$AO_HOME/lib/common.sh"
+ao_need jq
+ao_need git
+
+id="${1:-}"; repo="${2:-}"; base="${3:-}"
+if [ -z "$id" ] || [ -z "$repo" ]; then
+  ao_die "usage: agent-ops attach <agent> <repo-path> [base-ref]"
+fi
+dir="$(ao_agent_dir "$id")"
+if [ ! -d "$repo" ]; then ao_die "not a directory: $repo"; fi
+repo="$(cd "$repo" && pwd)"
+git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || ao_die "not a git repository: $repo"
+
+name="$(basename "$repo")"
+dest="$dir/ws/$name"
+if [ -e "$dest" ]; then ao_die "$id already has a worktree named $name"; fi
+
+if [ -n "$base" ]; then
+  git -C "$repo" worktree add --detach "$dest" "$base" >&2
+else
+  git -C "$repo" worktree add --detach "$dest" >&2
+fi
+
+jq --arg repo "$repo" --arg path "$dest" '.repos += [{repo:$repo, path:$path}]' \
+  "$dir/identity.json" > "$dir/identity.json.tmp"
+mv "$dir/identity.json.tmp" "$dir/identity.json"
+
+printf '%s\n' "$dest"

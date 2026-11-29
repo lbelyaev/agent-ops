@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Mark a delivered message as handled: cur/ -> done/. Safe to repeat.
+. "$AO_HOME/lib/common.sh"
+
+who="${AGENT_ID:-}"; msg=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --owner) who="owner"; shift ;;
+    -*)      ao_die "unknown option: $1" ;;
+    *)       if [ -z "$msg" ]; then msg="$1"; else ao_die "too many arguments"; fi; shift ;;
+  esac
+done
+if [ -z "$who" ]; then ao_die "AGENT_ID is not set (use --owner for the owner inbox)"; fi
+if ! [[ "$msg" =~ ^[0-9a-f-]{36}$ ]]; then ao_die "usage: lane-ack <msg-id> [--owner]"; fi
+
+inbox="$(ao_inbox "$who")"
+
+for f in "$inbox"/cur/*-"$msg".msg; do
+  if [ -f "$f" ]; then
+    mv "$f" "$inbox/done/"
+    echo "acked $msg"
+    exit 0
+  fi
+done
+for f in "$inbox"/done/*-"$msg".msg; do
+  if [ -f "$f" ]; then echo "already acked $msg"; exit 0; fi
+done
+ao_die "no delivered message with id $msg (it must be delivered by lane-wait first)"

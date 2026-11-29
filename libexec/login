@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# One-time GitHub login for a workspace, using the GitHub App device flow.
+# Run by a person, not by an agent.
+. "$AO_HOME/lib/common.sh"
+. "$AO_HOME/lib/secrets.sh"
+. "$AO_HOME/lib/github.sh"
+ao_need jq
+ao_need curl
+
+if [ -n "${AGENT_ID:-}" ]; then ao_die "login is for people; agents use 'agent-ops token'"; fi
+
+cid="$(ao_conf github_app_client_id)"
+if [ -z "$cid" ]; then ao_die "set github_app_client_id in workspace.toml first"; fi
+
+resp="$(ao_gh_oauth /login/device/code "client_id=$cid")" || ao_die "could not start the device flow"
+device_code="$(printf '%s' "$resp" | jq -r '.device_code // empty')"
+user_code="$(printf '%s' "$resp" | jq -r '.user_code // empty')"
+uri="$(printf '%s' "$resp" | jq -r '.verification_uri // empty')"
+interval="$(printf '%s' "$resp" | jq -r '.interval // 5')"
+expires_in="$(printf '%s' "$resp" | jq -r '.expires_in // 900')"
+if [ -z "$device_code" ] || [ -z "$user_code" ]; then
+  ao_die "unexpected reply from GitHub: $(printf '%s' "$resp" | jq -r '.error_description // .error // "no device code"')"
+fi
+
+printf '\nOpen %s and enter this code: %s\n\nWaiting for approval...\n' "$uri" "$user_code" >&2
+
+deadline=$(( $(date +%s) + expires_in ))
+while :; do
+  sleep "$interval"
+  if [ "$(date +%s)" -gt "$deadline" ]; then ao_die "the code expired. Run login again."; fi
+  r="$(ao_gh_oauth /login/oauth/access_token "client_id=$cid" "device_code=$device_code" \
+        "grant_type=urn:ietf:params:oauth:grant-type:device_code")" || continue
+  err="$(printf '%s' "$r" | jq -r '.error // empty')"
+  case "$err" in
+    "")                    break ;;
+    authorization_pending) ;;
+    slow_down)             interval=$((interval + 5)) ;;
+    *)                     ao_die "login failed: $err" ;;
+  esac
+done
+
+ao_gh_store "$r"
+echo "Logged in for workspace '$AGENT_WORKSPACE'." >&2

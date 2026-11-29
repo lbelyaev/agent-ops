@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Check dependencies and, when AGENT_WORKSPACE is set, the workspace's health.
+# Exits non-zero when it finds a problem.
+. "$AO_HOME/lib/common.sh"
+
+problems=0
+ok()   { printf '  ok    %s\n' "$*"; }
+note() { printf '  note  %s\n' "$*"; }
+bad()  { printf '  FAIL  %s\n' "$*"; problems=$((problems + 1)); }
+
+echo "dependencies"
+ok "bash ${BASH_VERSION}"
+for t in git jq curl; do
+  if command -v "$t" >/dev/null 2>&1; then ok "$t"; else bad "$t is required"; fi
+done
+for t in tmux gh; do
+  if command -v "$t" >/dev/null 2>&1; then ok "$t"; else note "$t not found (needed to start agents / use GitHub)"; fi
+done
+if command -v uuidgen >/dev/null 2>&1 || [ -r /proc/sys/kernel/random/uuid ]; then
+  ok "uuid source"
+else
+  bad "uuidgen is required"
+fi
+
+echo "state root"
+ok "$AO_STATE"
+
+if [ -z "${AGENT_WORKSPACE:-}" ]; then
+  note "AGENT_WORKSPACE is not set; skipping workspace checks"
+  exit "$problems"
+fi
+
+ws="$(ao_ws)"
+echo "workspace $AGENT_WORKSPACE"
+ok "$ws"
+. "$AO_HOME/lib/secrets.sh"
+
+if [ -z "$(ao_conf github_app_client_id)" ]; then
+  note "github_app_client_id is empty; agents have no GitHub access yet"
+elif ao_secret_get github-user-token >/dev/null 2>&1; then
+  ok "GitHub login present"
+else
+  note "not logged in to GitHub (run: agent-ops login)"
+fi
+note "guard mode: $(ao_conf guard_mode enforce)"
+
+echo "agents"
+any=0
+for d in "$ws"/agents/*; do
+  [ -e "$d" ] || continue
+  any=1
+  id="$(basename "$d")"
+  if ! ao_valid_id "$id" || [ ! -f "$d/identity.json" ]; then
+    bad "stray folder in agents/: $id"
+    continue
+  fi
+  if ao_tmux_alive "$id"; then
+    ok "$id is running"
+  else
+    note "$id has no tmux session (retire it, or start it again with: agent-ops run $id)"
+  fi
+  stale="$(find "$d/inbox/new" -type f -name '*.msg' -mmin +15 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$stale" -gt 0 ]; then bad "$id has $stale message(s) undelivered for over 15 minutes"; fi
+  stuck="$(find "$d/inbox/cur" -type f -name '*.msg' -mmin +120 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$stuck" -gt 0 ]; then bad "$id has $stuck message(s) delivered but not acknowledged for over 2 hours"; fi
+  junk="$(find "$d/inbox/tmp" -type f -mmin +5 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$junk" -gt 0 ]; then note "$id has $junk half-written message(s) in tmp/"; fi
+done
+if [ "$any" -eq 0 ]; then note "no agents"; fi
+
+if [ "$problems" -gt 0 ]; then
+  echo "$problems problem(s) found"
+  exit 1
+fi
+echo "all good"
