@@ -217,6 +217,24 @@ t  "the Claude config is restored byte for byte" cmp -s "$work/claude.before" "$
 eq "with its mode" "600" "$(stat -c %a "$cws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$cws/harness/claude/.claude.json")"
 t  "no backup or temporary files are left after the interruption" sh -c "! ls -a '$cws/harness/claude' '$cws/harness/codex' | grep -qE '\.(tmp|bak)'"
 t  "and the trust lock is released" test ! -e "$cws/.trust.lock"
+# The exit path must finish even when a backup is already gone.
+mv "$cws/harness/codex/config.toml" "$work/codex.saved"; mkfifo "$cws/harness/codex/config.toml"
+printf '{"keep":3}\n' > "$cws/harness/claude/.claude.json"; chmod 600 "$cws/harness/claude/.claude.json"
+rm -f "$work/claude.before"; cp -p "$cws/harness/claude/.claude.json" "$work/claude.before"
+nagents="$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+(AGENT_ID="$cco" AGENT_WORKSPACE=conc exec agent-ops spawn reviewer sh --no-start >/dev/null 2>&1) &
+sp=$!
+n=0
+while cmp -s "$work/claude.before" "$cws/harness/claude/.claude.json" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+rm -f "$cws/harness/claude/.claude.json.bak.$sp"
+kill -TERM "$sp" 2>/dev/null
+wait "$sp" 2>/dev/null
+(exec 9<>"$cws/harness/codex/config.toml"; sleep 1) &
+wait
+rm -f "$cws/harness/codex/config.toml"; mv "$work/codex.saved" "$cws/harness/codex/config.toml"
+eq "with a backup already gone, the interrupted spawn still frees its id" "$nagents" "$(find "$cws/agents" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+t  "and still releases the trust lock" test ! -e "$cws/.trust.lock"
+t  "and leaves no backup or temporary files" sh -c "! ls -a '$cws/harness/claude' '$cws/harness/codex' | grep -qE '\.(tmp|bak)'"
 printf '{}\n' > "$cws/harness/claude/.claude.json"
 if [ "$(id -u)" != "0" ]; then
   chmod 400 "$cws/harness/codex/config.toml"; rm -f "$work/codex.before"; cp -p "$cws/harness/codex/config.toml" "$work/codex.before"
