@@ -2,6 +2,8 @@
 #   <extended regex> ## <reason>                     block when the command matches
 #   <extended regex> !! <extended regex> ## <reason>  block when the first matches and the second does not
 # POSIX character classes only, so it behaves the same with BSD and GNU grep.
+# Commands are matched with quotes removed (see libexec/guard), so write rules
+# for the words the program receives, not for how they were quoted.
 gh[[:space:]]+auth([[:space:]]|$) ## GitHub login is managed by agent-ops
 (^|[^[:alnum:]_])(GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_CONFIG_GLOBAL|GIT_SSH_COMMAND|SSH_AUTH_SOCK)= ## agent credentials and git config must not be overridden
 \.ssh(/|[[:space:]]|$) ## SSH keys are off limits
@@ -13,5 +15,6 @@ agent-ops[[:space:]]+(login|token) ## tokens are handed out by the gh and git wr
 git[[:space:]]+push[^|;&]*[[:space:]](--force|-f)([[:space:]]|$) ## no force push; use --force-with-lease on your own branch
 git[[:space:]]+push[^|;&]*[[:space:]]\+[^[:space:]] ## no force push by a + refspec; use --force-with-lease on your own branch
 gh[[:space:]]+(pr|issue)[[:space:]]+comment[^|;&]*--(edit-last|delete-last) ## comments are never edited or deleted
-gh[[:space:]]+api[^|;&]*(-X|--method)[[:space:]=]*(PATCH|DELETE)[^|;&]*comments/[0-9]+ ## comments are never edited or deleted
-gh[[:space:]]+api[^|;&]*comments/[0-9]+[^|;&]*(-X|--method)[[:space:]=]*(PATCH|DELETE) ## comments are never edited or deleted
+gh[[:space:]]+api[^|;&]*(-X|--method)[[:space:]=]*(PATCH|DELETE)[^|;&]*[[:space:]]/?repos/[^[:space:]]+/comments/[0-9]+([^0-9]|$) ## comments are never edited or deleted
+gh[[:space:]]+api[^|;&]*[[:space:]]/?repos/[^[:space:]]+/comments/[0-9]+([^0-9][^|;&]*)?[[:space:]](-X|--method)[[:space:]=]*(PATCH|DELETE) ## comments are never edited or deleted
+gh[[:space:]]+api[[:space:]]+graphql[^|;&]*(update|delete)[A-Za-z]*Comment ## comments are never edited or deleted

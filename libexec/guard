@@ -70,9 +70,41 @@ case "$role" in
   *) record "blocked" "no role"; echo "agent-ops guard: blocked: AGENT_ROLE is not set" >&2; exit 2 ;;
 esac
 
+# Read the command as shell words: quotes and backslashes are removed, so quoting
+# changes nothing, and unquoted | ; & and newlines become words of their own.
+#   words: whitespace inside a word becomes \037, so one argument stays one word
+#   flat:  the same with plain spaces, which also exposes commands inside sh -c '...'
+words="$(printf '%s' "$cmd" | awk 'BEGIN { RS = "\001"; US = "\037" }
+{
+  s = $0; n = length(s); out = ""; tok = ""; q = ""
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (q == "\047") { if (c == "\047") q = ""; else tok = tok (c ~ /[ \t\n]/ ? US : c); continue }
+    if (q == "\"") {
+      if (c == "\"") { q = ""; continue }
+      if (c == "\\" && i < n) { i++; c = substr(s, i, 1) }
+      tok = tok (c ~ /[ \t\n]/ ? US : c); continue
+    }
+    if (c == "\\" && i < n) { i++; c = substr(s, i, 1); if (c != "\n") tok = tok (c ~ /[ \t]/ ? US : c); continue }
+    if (c == "\047" || c == "\"") { q = c; continue }
+    if (c ~ /[ \t\n|;&]/) {
+      if (tok != "") { out = out " " tok; tok = "" }
+      if (c == "\n") c = ";"
+      if (c != " " && c != "\t") out = out " " c
+      continue
+    }
+    tok = tok c
+  }
+  if (tok != "") out = out " " tok
+  printf "%s", substr(out, 2)
+}')"
+flat="$(printf '%s' "$words" | tr '\037' ' ')"
+
 # Policy lines, one rule each:
 #   <extended regex> ## <reason>                     block when the command matches
 #   <extended regex> !! <extended regex> ## <reason>  block when the first matches and the second does not
+# The first regex is matched against the flat command; the "only with" regex
+# against whole words, so text inside a quoted argument cannot satisfy it.
 check_file() {
   local f="$1" line rule re need reason
   [ -f "$f" ] || return 0
@@ -84,8 +116,8 @@ check_file() {
     case "$rule" in
       *' !! '*) re="${rule%% !! *}"; need="${rule#* !! }" ;;
     esac
-    if printf '%s' "$cmd" | grep -Eq -- "$re"; then
-      if [ -z "$need" ] || ! printf '%s' "$cmd" | grep -Eq -- "$need"; then
+    if printf '%s' "$flat" | grep -Eq -- "$re"; then
+      if [ -z "$need" ] || ! printf '%s' "$words" | grep -Eq -- "$need"; then
         block "$reason"
       fi
     fi

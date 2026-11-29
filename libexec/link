@@ -13,7 +13,9 @@ guard="$(printf '%q' "$AO_HOME/bin/agent-ops") guard"
 add_hook() {
   local f="$1" entry="$2"
   mkdir -p "$(dirname "$f")"
-  if [ ! -s "$f" ]; then printf '{}\n' > "$f"; fi
+  # Settings can hold secrets: a new file is the owner's only, an existing one keeps its mode.
+  if [ ! -s "$f" ]; then (umask 077; printf '{}\n' > "$f"); fi
+  cp -p "$f" "$f.tmp"
   jq --arg g "$guard" --argjson entry "$entry" '
     .hooks = (.hooks // {}) |
     .hooks.PreToolUse = (.hooks.PreToolUse // []) |
