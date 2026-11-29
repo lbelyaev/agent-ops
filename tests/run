@@ -75,6 +75,31 @@ eq "no stray agent folders" "4" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
 adv="$(agent-ops spawn advisor sh --parent owner --no-start 2>/dev/null)"
 eq "accepts an explicit --parent owner" "owner" "$(jq -r .parent "$ws/agents/$adv/identity.json" 2>/dev/null)"
 t  "points the agent at the workspace rules" grep -q "$ws/memory/rules" "$ws/agents/$dev1/ws/AGENTS.md"
+t  "tells lanes never to ask the owner directly" grep -q "never ask the owner directly" "$ws/agents/$dev1/ws/AGENTS.md"
+t  "tells lanes to send questions to their parent" grep -q "to your parent \`$coord\`" "$ws/agents/$dev1/ws/AGENTS.md"
+t  "tells the advisor it is the one that talks to the owner" grep -q "only agent that talks to the owner" "$ws/agents/$adv/ws/AGENTS.md"
+tn "no folder trust is recorded unless the owner turns it on" \
+  jq -e --arg d "$ws/agents/$dev1/ws" '.projects[$d]' "$ws/harness/claude/.claude.json"
+tn "nor for Codex" grep -qF "$ws/agents/$dev1/ws" "$ws/harness/codex/config.toml"
+printf '{"theme":"dark","projects":{"/elsewhere":{"hasTrustDialogAccepted":true}}}\n' > "$ws/harness/claude/.claude.json"
+chmod 600 "$ws/harness/claude/.claude.json"
+printf '[tui]\nx = 1\n' > "$ws/harness/codex/config.toml"
+# ao_conf reads the first matching line, so replace the values in place.
+grep -v -E '^(trust_agent_folders|lane_cap)[[:space:]]*=' "$ws/workspace.toml" > "$ws/workspace.toml.new"
+printf 'trust_agent_folders = true\nlane_cap = 5\n' >> "$ws/workspace.toml.new"
+mv "$ws/workspace.toml.new" "$ws/workspace.toml"
+dev3="$(agent-ops spawn reviewer sh --parent "$coord" --no-start 2>/dev/null)"
+eq "with trust on, Claude trusts the new agent's own folder" "true" \
+  "$(jq -r --arg d "$ws/agents/$dev3/ws" '.projects[$d].hasTrustDialogAccepted' "$ws/harness/claude/.claude.json" 2>/dev/null)"
+eq "keeps the other Claude settings" "dark" "$(jq -r .theme "$ws/harness/claude/.claude.json" 2>/dev/null)"
+eq "keeps the other trusted folders" "true" \
+  "$(jq -r '.projects["/elsewhere"].hasTrustDialogAccepted' "$ws/harness/claude/.claude.json" 2>/dev/null)"
+eq "keeps the Claude config file private" "600" "$(stat -c %a "$ws/harness/claude/.claude.json" 2>/dev/null || stat -f %Lp "$ws/harness/claude/.claude.json")"
+t  "with trust on, Codex trusts the new agent's own folder" grep -qxF "[projects.\"$ws/agents/$dev3/ws\"]" "$ws/harness/codex/config.toml"
+eq "as trusted" "trust_level = \"trusted\"" "$(grep -A1 -xF "[projects.\"$ws/agents/$dev3/ws\"]" "$ws/harness/codex/config.toml" | tail -1)"
+t  "keeps the other Codex settings" grep -qx 'x = 1' "$ws/harness/codex/config.toml"
+tn "trusts nothing beyond the agent's own folder" grep -qxF "[projects.\"$ws\"]" "$ws/harness/codex/config.toml"
+agent-ops retire "$dev3" >/dev/null 2>&1
 
 echo "messaging"
 m1="$(echo "do the first thing" | AGENT_ID="$coord" lane-send "$dev1" item --item T-1 - 2>/dev/null)"
@@ -406,6 +431,15 @@ if command -v tmux >/dev/null 2>&1; then
   eq "the owner's tokens do not come along" "" "$(printf '%s\n' "$envs" | grep -E '^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=' || true)"
   t  "git is pointed at the agent's config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GIT_CONFIG_GLOBAL=.*/agents/$live/gitconfig\$'" _ "$envs"
   t  "gh is pointed at the workspace config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GH_CONFIG_DIR=$ws/harness/gh\$'" _ "$envs"
+  w1="$(AGENT_ID="$coord" lane-send "$live" note --body "first" 2>/dev/null)"
+  sleep 1
+  eq "a message wakes the agent by default" "1" \
+    "$(tmux -L ao-demo capture-pane -p -t "=$live" | grep -c 'Run: lane-wait')"
+  w2="$(AGENT_ID="$coord" lane-send "$live" note --no-nudge --body "second" 2>/dev/null)"
+  sleep 1
+  eq "--no-nudge sends without waking it" "1" \
+    "$(tmux -L ao-demo capture-pane -p -t "=$live" | grep -c 'Run: lane-wait')"
+  for w in "$w1" "$w2"; do AGENT_ID="$live" lane-wait --once >/dev/null 2>&1; AGENT_ID="$live" lane-ack "$w" >/dev/null 2>&1; done
   t  "doctor passes" agent-ops doctor
   t  "retire stops the session" agent-ops retire "$live"
   tn "the session is gone" tmux -L ao-demo has-session -t "=$live"
