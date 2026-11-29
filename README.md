@@ -126,6 +126,13 @@ agent's role. Rules are one per line, in one of two forms:
     <extended regex> ## <reason>                       block when the command matches
     <extended regex> !! <extended regex> ## <reason>   block when the first matches and the second does not
 
+Rules see each command the way the shell runs it: quotes are removed, each
+command in a pipeline or list is checked on its own, text inside an argument
+(a message, a body, a heredoc) never looks like a command, scripts run with
+`sh -c`, `eval` or `$( )` are checked too, and prefixes such as `env` or `sudo`
+and git/gh options before the subcommand are dropped. Anchor command rules
+with `^`.
+
 The second form expresses "only with": for example, the coordinator may merge
 only when the command pins the reviewed head with `--match-head-commit <sha>`.
 Nobody edits or deletes comments, and nobody force pushes (`--force`, `-f`, or a

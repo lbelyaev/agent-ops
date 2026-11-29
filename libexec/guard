@@ -72,8 +72,8 @@ esac
 
 # Rules match the command as the programs receive it, not as text:
 # - Quotes and backslashes are removed, so quoting changes nothing.
-# - One command per line: lines break at unquoted | ; & and newlines (not at
-#   >& or &>); quoted ones stay inside their argument.
+# - One command per line: lines break at unquoted | ; & ( ) and newlines (not
+#   at >& or &>); quoted ones stay inside their argument.
 # - Words are separated by one space. Whitespace inside an argument becomes
 #   \037 (\036 for a newline), so [[:space:]] never matches inside an argument:
 #   text in a message or body cannot look like an option or a command.
@@ -141,7 +141,7 @@ function live(t, k,   c, e) {
       out = out (mid ? " " : "") op; mid = 1; want = 1; strip = (op == "<<-"); continue
     }
     if (c == "&" && (substr(s, i - 1, 1) == ">" || substr(s, i + 1, 1) == ">")) { tok = tok c; continue }
-    if (c ~ /[ \t\n|;&]/) {
+    if (c ~ /[ \t\n|;&()]/) {
       flush(); want = 0
       if (c == "\n" && delim != "") {
         # Heredoc: the lines up to the delimiter become one argument. Without a
@@ -177,10 +177,54 @@ function live(t, k,   c, e) {
 # restore <word>: the argument as the program receives it.
 restore() { local x="${1//$US/ }"; printf '%s' "${x//$NL/$'\n'}"; }
 
+# effective <words...>: the command that actually runs, as words. Prefixes are
+# dropped (VAR=x, env, command, exec, nohup, time, nice, timeout, sudo, xargs,
+# shell keywords such as do/then/!), and so are git and gh options before the
+# subcommand, so "git -C . push" reads as "git push".
+effective() {
+  local p
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      [A-Za-z_]*=*)
+        case "${1%%=*}" in *[!A-Za-z0-9_]*) break ;; esac
+        shift ;;
+      env|command|builtin|exec|nohup|time|nice|timeout|sudo|xargs|'!'|'{'|do|then|else|elif|if|while|until)
+        p="$1"; shift
+        while [ $# -gt 0 ]; do
+          case "$p:$1" in
+            env:-u|env:-C|sudo:-[ugChprtU]|xargs:-[ILnPdEas]|nice:-n|timeout:-[sk]|exec:-a) shift 2 ;;
+            *:--) shift; break ;;
+            *:-*) shift ;;
+            timeout:*) shift; break ;;
+            *) break ;;
+          esac
+        done ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || return 0
+  p="$1"; shift
+  case "$p" in
+    git|*/git)
+      p="git"
+      while [ $# -gt 0 ]; do
+        case "$1" in -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix) shift 2 ;; -*) shift ;; *) break ;; esac
+      done ;;
+    gh|*/gh)
+      p="gh"
+      while [ $# -gt 0 ]; do
+        case "$1" in -R|--repo|--hostname) shift 2 ;; -*) shift ;; *) break ;; esac
+      done ;;
+  esac
+  printf '%s' "$p"
+  if [ $# -gt 0 ]; then printf ' %s' "$@"; fi
+}
+
 # expand <script> <depth>: the script's commands, one per line, followed by the
-# commands of any script they run.
+# commands of any script they run. Each command is printed as it runs (see
+# effective) and, if that differs, also as written, for rules about any word.
 expand() {
-  local line w shell next rest heredoc d="$2"
+  local line eff w next d="$2"
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     case "$line" in
@@ -189,27 +233,32 @@ expand() {
         if [ "$d" -lt 4 ]; then expand "$(restore "${line#?}")" $((d + 1)); else printf '%s\n' "$(restore "${line#?}")"; fi
         continue ;;
     esac
-    printf '%s\n' "$line"
-    [ "$d" -lt 4 ] || continue
-    shell=0; next=0; rest=""; heredoc=0
     set -f
     # shellcheck disable=SC2086 # split the line into its words on purpose
-    set -- $line
+    eff="$(effective $line)"
     set +f
-    for w in "$@"; do
-      if [ -n "$rest" ]; then rest="$rest $(restore "$w")"; continue; fi
-      if [ "$next" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); next=0; shell=0; continue; fi
-      case "$w" in
-        sh|*/sh|bash|*/bash|zsh|*/zsh|dash|*/dash|ksh|*/ksh) shell=1 ;;
-        --*) ;;
-        -*c) if [ "$shell" -eq 1 ]; then next=1; fi ;;
-        '<<'|'<<-') heredoc=1 ;;
-        eval) rest=" " ;;
-      esac
-    done
-    # A heredoc fed to a shell: its body (the last word) is a script.
-    if [ "$shell" -eq 1 ] && [ "$heredoc" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); fi
-    if [ -n "${rest// /}" ]; then expand "$rest" $((d + 1)); fi
+    printf '%s\n' "$eff"
+    if [ "$eff" != "$line" ]; then printf '%s\n' "$line"; fi
+    [ "$d" -lt 4 ] || continue
+    set -f
+    # shellcheck disable=SC2086
+    set -- $eff
+    set +f
+    [ $# -gt 0 ] || continue
+    case "$1" in
+      sh|*/sh|bash|*/bash|zsh|*/zsh|dash|*/dash|ksh|*/ksh)
+        # A shell runs the word after -c (any -...c flag), or a heredoc body (its last word).
+        shift; next=0
+        for w in "$@"; do
+          if [ "$next" -eq 1 ]; then expand "$(restore "$w")" $((d + 1)); next=0; continue; fi
+          case "$w" in --*) ;; -*c) next=1 ;; '<<'|'<<-') next=2 ;; esac
+        done
+        if [ "$next" -eq 2 ]; then expand "$(restore "$w")" $((d + 1)); fi ;;
+      eval)
+        shift
+        w=""; for line in "$@"; do w="$w $(restore "$line")"; done
+        expand "$w" $((d + 1)) ;;
+    esac
   done <<EOF
 $(tokenize "$1")
 EOF
