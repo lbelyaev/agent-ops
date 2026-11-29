@@ -46,6 +46,10 @@ harness_sh = "sleep 300"
 secret_store = "file"
 github_app_client_id = "Iv1.test"
 EOF
+# A harness that records the environment it was started with, then idles. Reading
+# a file works the same on macOS and Linux (there is no /proc on a Mac).
+envout="$work/agent-env.out"
+printf 'harness_envsh = "sh -c '\''env > %s; exec sleep 300'\''"\n' "$envout" >> "$ws/workspace.toml"
 # The appended keys come after the template's, so make them win.
 sed -i.bak -e '/^secret_store = "auto"/d' -e '/^github_app_client_id = ""/d' "$ws/workspace.toml"
 sed -i.bak 's/^guard_mode = "warn"/guard_mode = "enforce"/' "$ws/workspace.toml"
@@ -68,6 +72,9 @@ t  "writes the identity file for the harness" grep -q "You are \`$dev1\`" "$ws/a
 eq "sets the git author to the agent id" "$dev1" "$(git config -f "$ws/agents/$dev1/gitconfig" user.name)"
 eq "rewrites SSH remotes to HTTPS" "2" "$(git config -f "$ws/agents/$dev1/gitconfig" --get-all url.https://github.com/.insteadOf | wc -l | tr -d ' ')"
 eq "no stray agent folders" "4" "$(ls "$ws/agents" | wc -l | tr -d ' ')"
+adv="$(agent-ops spawn advisor sh --parent owner --no-start 2>/dev/null)"
+eq "accepts an explicit --parent owner" "owner" "$(jq -r .parent "$ws/agents/$adv/identity.json" 2>/dev/null)"
+t  "points the agent at the workspace rules" grep -q "$ws/memory/rules" "$ws/agents/$dev1/ws/AGENTS.md"
 
 echo "messaging"
 m1="$(echo "do the first thing" | AGENT_ID="$coord" lane-send "$dev1" item --item T-1 - 2>/dev/null)"
@@ -123,12 +130,25 @@ tn "dev may not push to main by refspec" g dev "git push origin HEAD:main"
 tn "dev may not force push" g dev "git push -f origin x"
 tn "dev may not merge through the API" g dev "gh api -X PUT repos/o/r/pulls/3/merge"
 tn "dev may not edit comments" g dev "gh pr comment 3 --edit-last -b hi"
+tn "dev may not edit comments with the method before the path" g dev "gh api -X PATCH repos/o/r/issues/comments/123 -f body=x"
+tn "dev may not delete comments with --method before the path" g dev "gh api --method DELETE repos/o/r/pulls/comments/123"
+tn "the coordinator may not edit comments either" g coordinator "gh api -X PATCH repos/o/r/issues/comments/123 -f body=x"
+tn "the coordinator may not delete comments either" g coordinator "gh pr comment 3 --delete-last"
+t  "reading a comment is fine" g dev "gh api repos/o/r/issues/comments/123"
+tn "dev may not force push with a + refspec" g dev "git push origin +agent/me/dev-sh-1/T-1"
+tn "dev may not force push HEAD with a + refspec" g dev "git push origin +HEAD:agent/me/dev-sh-1/T-1"
 tn "nobody may read SSH keys" g dev "cat ~/.ssh/id_ed25519"
 tn "nobody may override the token" g coordinator "GH_TOKEN=abc gh pr list"
 tn "nobody may run gh auth" g coordinator "gh auth token"
 tn "nobody may print the token" g dev "agent-ops token"
 tn "nobody may use --admin" g coordinator "gh pr merge 3 --admin"
-t  "coordinator may merge" g coordinator "gh pr merge 3 --squash"
+t  "coordinator may merge a pinned head" g coordinator "gh pr merge 3 --squash --match-head-commit 0123abc"
+tn "coordinator may not merge without pinning the head" g coordinator "gh pr merge 3 --squash"
+tn "a pin needs a commit, not just the flag" g coordinator "gh pr merge 3 --squash --match-head-commit"
+printf '%s\n' 'git[[:space:]]+commit !! --signoff ## workspace rule: commits are signed off' > "$ws/policy/all.deny"
+tn "a workspace require rule blocks when the requirement is missing" g dev "git commit -m x"
+t  "and allows it when present" g dev "git commit --signoff -m x"
+rm -f "$ws/policy/all.deny"
 t  "coordinator may approve" g coordinator "gh pr review 3 --approve"
 t  "reviewer may comment" g reviewer "gh pr comment 3 -b looks-good"
 tn "reviewer may not commit" g reviewer "git commit -am x"
@@ -197,6 +217,27 @@ EOF
 t  "device-flow login completes after a pending poll" env PATH="$fake:$PATH" agent-ops login
 eq "and stores the new token" "ghu_login" "$(agent-ops token 2>/dev/null)"
 
+echo "link"
+mkdir -p "$ws/harness/claude"
+printf '{"theme":"dark","hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"my-own-hook"}]}]}}\n' > "$ws/harness/claude/settings.json"
+t  "links skills and the guard hook into the workspace" agent-ops link
+guardcmd="$repo/bin/agent-ops guard"
+eq "the Claude hook runs the guard on shell commands" "$guardcmd" \
+  "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Bash") | .hooks[].command' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "keeps the existing Claude settings" "dark" "$(jq -r .theme "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "keeps the existing Claude hooks" "my-own-hook" \
+  "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Edit") | .hooks[].command' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "the Codex hook runs the guard" "$guardcmd" \
+  "$(jq -r '[.hooks.PreToolUse[].hooks[].command] | map(select(. == "'"$guardcmd"'")) | .[0]' "$ws/harness/codex/hooks.json" 2>/dev/null)"
+t  "Claude sees the skills" test -f "$ws/harness/claude/skills/lane-loop/SKILL.md"
+t  "Codex sees the skills" test -f "$ws/harness/codex/skills/coordinator-loop/SKILL.md"
+t  "link is repeatable" agent-ops link
+eq "does not add the Claude hook twice" "1" \
+  "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/claude/settings.json" 2>/dev/null)"
+eq "does not add the Codex hook twice" "1" \
+  "$(jq '[.hooks.PreToolUse[].hooks[] | select(.command=="'"$guardcmd"'")] | length' "$ws/harness/codex/hooks.json" 2>/dev/null)"
+tn "link refuses to run as an agent" env AGENT_ID="$dev1" agent-ops link
+
 echo "attach and retire"
 src="$work/src-repo.$$"
 git init -q "$src" && git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
@@ -214,16 +255,18 @@ eq "never reuses a retired id" "dev-sh-3" "$again"
 if command -v tmux >/dev/null 2>&1; then
   echo "tmux"
   agent-ops retire "$again" >/dev/null 2>&1
-  live="$(GH_TOKEN=leak GITHUB_TOKEN=leak SSH_AUTH_SOCK=/tmp/leak agent-ops spawn dev sh --parent "$coord" 2>/dev/null)"
-  sleep 1
+  rm -f "$envout"
+  live="$(GH_TOKEN=leak GITHUB_TOKEN=leak SSH_AUTH_SOCK=/tmp/leak agent-ops spawn dev envsh --parent "$coord" 2>/dev/null)"
+  n=0
+  while [ ! -s "$envout" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
   t  "starts the agent in the workspace's tmux server" tmux -L ao-demo has-session -t "=$live"
-  envs="$(tr '\0' '\n' < "/proc/$(tmux -L ao-demo list-panes -t "=$live" -F '#{pane_pid}' 2>/dev/null)/environ" 2>/dev/null || true)"
-  if [ -n "$envs" ]; then
-    eq "the agent sees its id" "AGENT_ID=$live" "$(printf '%s\n' "$envs" | grep '^AGENT_ID=')"
-    eq "the agent sees its role" "AGENT_ROLE=dev" "$(printf '%s\n' "$envs" | grep '^AGENT_ROLE=')"
-    eq "the owner's tokens do not come along" "" "$(printf '%s\n' "$envs" | grep -E '^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=' || true)"
-    t  "git is pointed at the agent's config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GIT_CONFIG_GLOBAL=.*/agents/$live/gitconfig\$'" _ "$envs"
-  fi
+  envs="$(cat "$envout" 2>/dev/null || true)"
+  t  "the agent's environment was recorded" test -n "$envs"
+  eq "the agent sees its id" "AGENT_ID=$live" "$(printf '%s\n' "$envs" | grep '^AGENT_ID=')"
+  eq "the agent sees its role" "AGENT_ROLE=dev" "$(printf '%s\n' "$envs" | grep '^AGENT_ROLE=')"
+  eq "the owner's tokens do not come along" "" "$(printf '%s\n' "$envs" | grep -E '^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=' || true)"
+  t  "git is pointed at the agent's config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GIT_CONFIG_GLOBAL=.*/agents/$live/gitconfig\$'" _ "$envs"
+  t  "gh is pointed at the workspace config" sh -c "printf '%s\n' \"\$1\" | grep -q '^GH_CONFIG_DIR=$ws/harness/gh\$'" _ "$envs"
   t  "doctor passes" agent-ops doctor
   t  "retire stops the session" agent-ops retire "$live"
   tn "the session is gone" tmux -L ao-demo has-session -t "=$live"
